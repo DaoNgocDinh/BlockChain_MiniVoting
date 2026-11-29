@@ -15,6 +15,8 @@ khi có khác biệt, `wire-models.md` là nguồn chuẩn và tài liệu này 
 | `signing.py` | `sign_message`, `verify_signature` (Ed25519), `transaction_signing_bytes`, `context_signing_bytes`, `build_signed_transaction` |
 | `execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` (thực thi tuần tự thuần trên bản sao snapshot) |
 | `wallet_cli.py` | Ví CLI demo (`keygen`, `address`, `sign`, `send`) dùng chung quy tắc serialize/ký với core; không in lộ private key |
+| `mempool.py` | `Mempool`, `AdmissionResult`: tối đa 1 tx pending/sender, trần 1.024 tx, TTL 300s, chọn thứ tự xác định và đối chiếu sau commit |
+| `recovery.py` | `replay_chain`, `verify_snapshot_integrity`, `ReplayReport`: phát lại chuỗi từ genesis, phát hiện dữ liệu cục bộ bị sửa (`CORRUPTED_LEDGER` / T26) |
 
 Các hàm kiểm tra và thực thi hoàn toàn thuần (chỉ đọc snapshot, không truy cập DB/mạng/đồng hồ, không sửa state bền vững trước khi COMMIT).
 
@@ -76,10 +78,12 @@ chia sẻ khóa ngoài Git; mọi node so hash tự tính với `genesis.sha256`
 | T02, T04, T14 | Chữ ký Ed25519 trên fixture `wire-v1.json` (tx, proposal, prepare, commit); sửa chữ ký/amount/tx_id/khóa ký bị loại; chữ ký không tái sử dụng chéo phase/domain/chain/height |
 | T03, T06–T09 | Thực thi tuần tự `execute_block` và `validate_block`: tạo tài khoản mới, nhiều giao dịch cùng sender, tự chuyển tiền, không sửa snapshot gốc, chặn sai nonce/chi vượt số dư tích lũy (T07)/sai `prev_hash`/`height`/`proposer_id`/`state_hash` |
 | Wallet CLI | Tạo khóa không lộ private seed, xuất địa chỉ, ký giao dịch thực thi được, chặn input/URL không hợp lệ và phân biệt `202 accepted` với `committed` |
+| T05 (Mempool) | Gửi lại giao dịch đã commit trả `already-known`/`committed`, không áp dụng lại; chặn `PENDING_CONFLICT`, `MEMPOOL_FULL`, TTL 300s, chọn thứ tự xác định |
+| T26 (Recovery) | Phát lại chuỗi nhiều block ra cùng `state_hash`; phát hiện số dư bị sửa không kèm block, sửa `state_hash`, sửa block lịch sử hoặc thiếu block giữa chuỗi (`CORRUPTED_LEDGER`) |
 
-Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit`.
+Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit tests/fault`.
 
 ## 6. Giới hạn hiện tại
 
-- Mempool chống trùng, chọn thứ tự giao dịch cho proposer và tích hợp atomic commit thuộc issue #9 (W3).
+- Tích hợp mempool/recovery với HTTP/SQLite (`T23` crash SQLite thật) và vòng lặp đồng thuận thực hiện cùng TV2/TV3 khi module W2–W3 của họ sẵn sàng.
 - Thêm dependency `cryptography` (thư viện chuẩn Python không có Ed25519).
