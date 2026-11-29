@@ -70,8 +70,9 @@ CI sang cài từ lockfile và ghi lại phiên bản thực tế trên máy nh�
 
 - [Kế hoạch gốc](docs/ke-hoach.md): phạm vi, protocol đề xuất, 30 kịch bản test,
   phương pháp đo và tiến độ sáu tuần.
-- [Mô hình dữ liệu và genesis (TV1)](docs/data-model.md): sinh genesis bằng
-  `.\.venv\Scripts\python.exe scripts/generate-genesis.py`.
+- [Mô hình dữ liệu, thực thi và ví CLI (TV1)](docs/data-model.md): sinh genesis bằng
+  `.\.venv\Scripts\python.exe scripts/generate-genesis.py` và dùng ví CLI bằng
+  `.\.venv\Scripts\python.exe scripts/wallet.py --help`.
 - [Phân công và review](docs/phan-cong.md).
 - [Quy trình Git và Definition of Done](CONTRIBUTING.md).
 - [Đề xuất hợp đồng giao tiếp v1](docs/api-contract.md): HTTP, mô hình dữ liệu ký và interface giữa các module.
