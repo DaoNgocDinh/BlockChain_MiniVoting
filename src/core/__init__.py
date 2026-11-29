@@ -11,6 +11,7 @@ from src.core.execution import (
     verify_transaction,
 )
 from src.core.genesis import compute_genesis_hash, validate_genesis, validate_genesis_record
+from src.core.mempool import AdmissionResult, Mempool
 from src.core.models import (
     compute_block_hash,
     compute_state_hash,
@@ -31,9 +32,11 @@ from src.core.signing import (
 )
 
 __all__ = [
+    "AdmissionResult",
     "ChainContext",
     "ExecutionResult",
     "LedgerSnapshot",
+    "Mempool",
     "ValidationError",
     "api_error_code",
     "build_block",
