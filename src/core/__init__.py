@@ -23,6 +23,7 @@ from src.core.models import (
     validate_transaction,
 )
 from src.core.primitives import ValidationError, api_error_code
+from src.core.recovery import ReplayReport, replay_chain, verify_snapshot_integrity
 from src.core.signing import (
     build_signed_transaction,
     context_signing_bytes,
@@ -37,6 +38,7 @@ __all__ = [
     "ExecutionResult",
     "LedgerSnapshot",
     "Mempool",
+    "ReplayReport",
     "ValidationError",
     "api_error_code",
     "build_block",
@@ -51,6 +53,7 @@ __all__ = [
     "execute_block",
     "hash_transaction",
     "parse_strict_json",
+    "replay_chain",
     "sha256_hex",
     "sign_message",
     "signed_context",
@@ -62,5 +65,6 @@ __all__ = [
     "validate_genesis_record",
     "validate_transaction",
     "verify_signature",
+    "verify_snapshot_integrity",
     "verify_transaction",
 ]

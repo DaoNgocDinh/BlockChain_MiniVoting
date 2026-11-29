@@ -16,6 +16,7 @@ khi có khác biệt, `wire-models.md` là nguồn chuẩn và tài liệu này 
 | `execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` (thực thi tuần tự thuần trên bản sao snapshot) |
 | `wallet_cli.py` | Ví CLI demo (`keygen`, `address`, `sign`, `send`) dùng chung quy tắc serialize/ký với core; không in lộ private key |
 | `mempool.py` | `Mempool`, `AdmissionResult`: tối đa 1 tx pending/sender, trần 1.024 tx, TTL 300s, chọn thứ tự xác định cho proposer và đối chiếu sau commit |
+| `recovery.py` | `replay_chain`, `verify_snapshot_integrity`, `ReplayReport`: phát lại chuỗi từ genesis, phát hiện dữ liệu cục bộ bị sửa (`CORRUPTED_LEDGER` / T26) |
 
 Các hàm kiểm tra và thực thi hoàn toàn thuần (chỉ đọc snapshot, không truy cập DB/mạng/đồng hồ, không sửa state bền vững trước khi COMMIT).
 
@@ -78,10 +79,11 @@ chia sẻ khóa ngoài Git; mọi node so hash tự tính với `genesis.sha256`
 | T03, T06–T09 | Thực thi tuần tự `execute_block` và `validate_block`: tạo tài khoản mới, nhiều giao dịch cùng sender, tự chuyển tiền, không sửa snapshot gốc, chặn sai nonce/chi vượt số dư tích lũy (T07)/sai `prev_hash`/`height`/`proposer_id`/`state_hash` |
 | Wallet CLI | Tạo khóa không lộ private seed, xuất địa chỉ, ký giao dịch thực thi được, chặn input/URL không hợp lệ và phân biệt `202 accepted` với `committed` |
 | T05, T11 (Mempool & SQLite) | `tests/unit/test_core_mempool.py` và `tests/integration/test_core_mempool_and_committed_state.py`: pending không đổi snapshot SQLite, chọn thứ tự xác định → 3/4 COMMIT → atomic `NodeStorage.apply_committed_block`, retry trả `already-known`/`DUPLICATE` không double-apply, replay ra cùng `state_hash`/balances/nonces |
+| T23, T26 (Recovery & Fault) | `tests/fault/test_core_recovery_and_tamper.py` và `tests/fault/test_core_sqlite_crash_and_corruption.py`: crash trước/trong/sau SQLite atomic commit (không trừ tiền thiếu block, không double-apply), phát hiện sửa bảng SQLite/block lịch sử/thiếu block (`CORRUPTED_LEDGER`) |
 
-Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit tests/integration/test_core_mempool_and_committed_state.py`.
+Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit tests/fault tests/integration/test_core_mempool_and_committed_state.py`.
 
 ## 6. Giới hạn hiện tại
 
-- Phần fault test crash đĩa SQLite (`T23`), phát hiện local corruption (`T26`) và state recovery thuộc issue #13 (W4).
+- Phần benchmark/thực nghiệm nhiều tiến trình và chương báo cáo tổng hợp thuộc W5–W6 (`#17`, `#21`).
 - Thêm dependency `cryptography` (thư viện chuẩn Python không có Ed25519).
