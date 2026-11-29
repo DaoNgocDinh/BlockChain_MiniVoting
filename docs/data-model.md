@@ -12,9 +12,10 @@ khi có khác biệt, `wire-models.md` là nguồn chuẩn và tài liệu này 
 | `models.py` | `AccountState`, `Transaction`, `BlockHeader`, `Block`, phép chiếu `TxFields` và `SignedContext`; `compute_tx_id`, `compute_tx_list_hash`, `compute_state_hash`, `compute_block_hash` |
 | `genesis.py` | `validate_genesis`, `build_genesis`, `validate_genesis_record(trusted_hash)`, `load_genesis_record`, tra khóa registry và `check_node_key_matches` |
 | `keys.py`, `dev_genesis.py` | Sinh khóa Ed25519 raw 32 byte (hex) và genesis phát triển từ `config/nodes.json` |
+| `signing.py` | `sign_message`, `verify_signature` (Ed25519), `transaction_signing_bytes`, `context_signing_bytes`, `build_signed_transaction` |
+| `execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` (thực thi tuần tự thuần trên bản sao snapshot) |
 
-Các hàm kiểm tra chỉ đọc, không truy cập DB/mạng/đồng hồ. Kiểm số dư, nonce,
-chữ ký và thực thi block trên snapshot thuộc issue #5 (W2).
+Các hàm kiểm tra và thực thi hoàn toàn thuần (chỉ đọc snapshot, không truy cập DB/mạng/đồng hồ, không sửa state bền vững trước khi COMMIT).
 
 ## 2. Quy tắc chính
 
@@ -60,11 +61,12 @@ chia sẻ khóa ngoài Git; mọi node so hash tự tính với `genesis.sha256`
 | Fixture | `genesis_hash`, `tx_id`, canonical bytes header/transaction/post-state, `state_hash`, `block_hash` và bytes ký của cả bốn domain khớp fixture |
 | Tamper | Sửa amount trong block đính kèm → `TX_ID_MISMATCH`; sửa header → `BLOCK_HASH_MISMATCH` |
 | Genesis | 14 biến thể sai bị từ chối; bốn node nạp cùng `genesis_hash`; khóa node khớp registry; genesis công khai không chứa private key; file sinh ra bị git-ignore |
+| T02, T04, T14 | Chữ ký Ed25519 trên fixture `wire-v1.json` (tx, proposal, prepare, commit); sửa chữ ký/amount/tx_id/khóa ký bị loại; chữ ký không tái sử dụng chéo phase/domain/chain/height |
+| T03, T06–T09 | Thực thi tuần tự `execute_block` và `validate_block`: tạo tài khoản mới, nhiều giao dịch cùng sender, tự chuyển tiền, không sửa snapshot gốc, chặn sai nonce/chi vượt số dư tích lũy (T07)/sai `prev_hash`/`height`/`proposer_id`/`state_hash` |
 
 Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit`.
 
 ## 5. Giới hạn hiện tại
 
-- Chưa xác minh chữ ký Ed25519 của giao dịch/vote, chưa kiểm số dư/nonce/`prev_hash`
-  theo ledger và chưa có ví CLI — thuộc issue #5.
+- Phần ví CLI demo (tạo khóa ví, ký và xuất/gửi giao dịch) sẽ được bổ sung tiếp trong issue #5; mempool thuộc issue #9 (W3).
 - Thêm dependency `cryptography` (thư viện chuẩn Python không có Ed25519).

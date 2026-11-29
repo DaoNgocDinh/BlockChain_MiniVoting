@@ -99,6 +99,9 @@ def compute_tx_id(tx: Mapping[str, Any]) -> str:
     return sha256_hex(canonical_bytes(tx_fields(tx)))
 
 
+hash_transaction = compute_tx_id
+
+
 def validate_transaction(value: Any, chain_id: str | None = None) -> dict[str, Any]:
     """Check schema, sender derivation and tx_id; signature is verified in W2."""
     tx = check_object(value, "transaction", TRANSACTION_FIELDS)
