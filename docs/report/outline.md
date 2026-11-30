@@ -4,6 +4,12 @@ W1 chỉ lập khung theo kế hoạch mục 20.1; chưa có số liệu hoặc 
 Tham khảo 25–40 trang nội dung chính nếu giảng viên không có mẫu riêng.
 TV4 tổng hợp, từng người tự viết và chịu trách nhiệm phần mình.
 
+PR #29 bàn giao khung báo cáo trong phạm vi TV4-W1 (issue #4). Chương consensus
+bên dưới là mẫu dành cho tác giả TV2 hoàn thiện; đặc tả TV2-W1 được review riêng
+tại [PR #25](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/25)
+theo [issue #2](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/2).
+Không dùng sự tồn tại của khung chương để đánh dấu TV2-W1 đã nghiệm thu.
+
 | Chương | Nội dung, người viết và tài liệu nguồn | Bằng chứng cần bổ sung |
 |---|---|---|
 | 1. Giới thiệu | Cả nhóm; TV4 tổng hợp bài toán, mục tiêu, phạm vi bốn validator và phân công | Issue/PR, yêu cầu và bảng đóng góp thực |

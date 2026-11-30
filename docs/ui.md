@@ -42,6 +42,12 @@ Height 0 dùng genesis, `timestamp_ms=null`; block dương dùng proposal + cert
 W1 chỉ review bố cục và quy tắc trang, chưa thực hiện truy vấn/phân trang.
 Node nguồn/timestamp không được lấy từ dữ liệu mẫu khi ở chế độ thật.
 
+`observed_node_id` là trường payload của `TxSubmission` và `TxLookup`.
+`AccountView`, `BlockPage` và `BlockRecord` không có trường này: nhãn node nguồn
+trên màn Tài khoản/Block do frontend gắn theo node được gọi (`readNode.nodeId`),
+không yêu cầu backend bổ sung field. Khi tích hợp, giữ metadata nguồn này cùng
+snapshot của response, không đổi nhãn nguồn theo node đang chọn cho request khác.
+
 ## Quy tắc trạng thái cần nhóm xác nhận
 
 | Trạng thái | Cách trình bày và giới hạn |
@@ -65,24 +71,30 @@ event invalid là danh tính **khai báo**. Chỉ unique valid sender đúng con
 quorum; event buffered/duplicate không tự tăng count. Events có thể rỗng sau restart.
 Peer giao nhận và sender ký là hai trường riêng, phải tách khi tích hợp.
 
-## Điểm mở giữa các PR, cần xử lý trước W2
+## Đối chiếu hợp đồng và phạm vi review W1
 
-Căn cứ W1: kế hoạch mục 7–11, 15, 17 và đề xuất [PR #27](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/27).
-[PR #25](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/25) và
-[PR #28](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/28) đang review;
-wireframe không tuyên bố các đề xuất này đã merge hoặc đồng bộ.
+Căn cứ W1: kế hoạch mục 7–11, 15, 17 và hợp đồng ở
+[PR #27](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/27), đã merge vào
+`main` tại commit `2557e6b`. Đối chiếu dưới đây dùng bản hợp đồng `2d86602`
+và nhánh API của [PR #28 tại c23b76c](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/tree/c23b76c22312fdacd90744df3be4a41ec38338f7).
+Việc đọc nhánh API và phản hồi reviewer không thay thế kiểm thử tích hợp bốn node.
 
-- TV3: xác nhận `NodeStatus`, `TxLookup`, `BlockRecord`, `ConsensusView`, envelope
-  `error.code` theo #27. Adapter W1 đọc thêm `detail.code` của FastAPI scaffold trên main.
-  Adapter thật W1 mới dùng health/status, không phụ thuộc
-  toàn bộ schema ledger của #28. Trên main hiện tại status trả 503.
-- TV3/TV2: #28 mô tả hạn mức 64 KiB transaction/1 MiB body/50 tx/1000 mempool;
-  #27 đề xuất 4 KiB transaction-vote/512 KiB proposal-finalized/1024 mempool.
-  Chốt một bộ trước W2; W1 không thêm form submit phụ thuộc các hạn mức khác nhau.
-- TV2: xác nhận enum/phase, prepared/commit counts, nguồn dữ liệu certificate,
-  STALLED/LEADER_UNAVAILABLE và việc không suy commit từ ba dòng hiển thị.
-- TV1: xác nhận tên trường address/proposer, số nguyên an toàn cho JavaScript,
-  genesis/hash và định dạng giao dịch từ ví/CLI.
+| Nội dung | Kết quả đối chiếu / trách nhiệm frontend |
+|---|---|
+| Envelope lỗi | Hợp đồng v1 và scaffold cùng dùng `detail.code`. Adapter vẫn đọc `error.code` để tương thích với response ngoài hợp đồng; đây không phải schema v1 thứ hai. |
+| Hạn mức từng route | Bản API `c23b76c` đã dùng 4 KiB cho tx/vote, 512 KiB cho proposal/finalized, mempool 1.024 và early votes 50. Các mức 64 KiB/1 MiB/1.000 trong ghi chú W1 ban đầu đã lỗi thời. |
+| Wire và định tuyến | API `c23b76c` dùng protocol_version = 1, `Cache-Control: no-store`, hai route tĩnh `/consensus/proposal`, `/consensus/status` trước `/consensus/{height}`. |
+| DTO ledger | Bố cục dựa trên `NodeStatus`, `TxLookup`, `BlockRecord`, `ConsensusView`. Adapter W1 chỉ đọc health/status; ledger/round thật còn thuộc W2/W3. |
+| Nguồn quan sát | TxLookup/TxSubmission có observed_node_id; account/block dùng metadata của adapter như mô tả ở trên. |
+
+PR #29 bàn giao **TV4-W1 theo issue #4**: wireframe, ma trận test và khung báo cáo.
+Đặc tả consensus TV2-W1 thuộc
+[issue #2](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/2) và
+[PR #25](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/25).
+`docs/report/consensus.md` là khung chương để TV2 viết, không phải bằng chứng đã
+bàn giao đặc tả hoặc cài đặt consensus. Nhờ TV2 review trong phạm vi dashboard:
+accepted/committed, quorum, phase/counts, certificate, stall/sync và sender khai báo.
+TV1 tiếp tục review account/block/genesis và ranh giới ví/CLI; TV3 review DTO/API.
 
 ## Checklist review trên PR
 

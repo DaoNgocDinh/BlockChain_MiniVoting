@@ -10,7 +10,8 @@ export async function readNode(nodeId, fetcher = fetch, signal) {
           : AbortSignal.timeout(3000),
       })
       const body = await response.json()
-      // main's W1 scaffold uses FastAPI detail; proposed v1 uses error.code.
+      // MiniVoting v1 and the scaffold use detail.code.
+      // error.code remains a compatibility fallback, outside the v1 contract.
       if (!response.ok) return { error: body?.error?.code ?? body?.detail?.code ?? `HTTP_${response.status}` }
       if (body.node_id !== nodeId) return { error: 'INVALID_RESPONSE' }
       if (path === 'health' && (body.status !== 'ok' || typeof body.consensus_ready !== 'boolean')) {
