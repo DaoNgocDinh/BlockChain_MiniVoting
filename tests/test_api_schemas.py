@@ -1,4 +1,6 @@
-"""Unit tests for MiniVoting v1 wire schemas, strict validation, and API DTOs."""
+"""Unit tests for MiniVoting v1 wire schemas, strict integer constants, and API DTOs."""
+
+import json
 
 import pytest
 from pydantic import ValidationError
@@ -50,6 +52,26 @@ SIG_B = "2" * 128
 SIG_C = "3" * 128
 
 
+def _sample_genesis() -> dict:
+    return {
+        "protocol_version": 1,
+        "chain_id": "minivoting-wire-test-1",
+        "height": 0,
+        "prev_hash": HASH_ZERO,
+        "validators": [
+            {"node_id": "node1", "public_key": "1" * 64},
+            {"node_id": "node2", "public_key": "2" * 64},
+            {"node_id": "node3", "public_key": "3" * 64},
+            {"node_id": "node4", "public_key": "4" * 64},
+        ],
+        "leader_id": "node1",
+        "quorum": 3,
+        "accounts": [{"address": HASH_A, "balance": 100, "nonce": 0}],
+        "max_block_bytes": 262144,
+        "max_transactions_per_block": 128,
+    }
+
+
 def _sample_transaction() -> dict:
     return {
         "protocol_version": 1,
@@ -64,6 +86,19 @@ def _sample_transaction() -> dict:
             "de468e3b21d1d22f3b75873688388e8af11fb83cef62605d3be0086d151d752d"
             "f52f597cad2dfca025b0bb6bda39a537cf04c82fbe526e2785d18ae1d3eced06"
         ),
+    }
+
+
+def _sample_vote() -> dict:
+    return {
+        "protocol_version": 1,
+        "chain_id": "minivoting-wire-test-1",
+        "height": 1,
+        "view": 0,
+        "phase": "PREPARE",
+        "block_hash": HASH_A,
+        "sender_id": "node2",
+        "signature": SIG_A,
     }
 
 
@@ -106,6 +141,78 @@ def test_v1_constants_match_contract():
     assert MAX_BUFFERED_EARLY_VOTES == 50
 
 
+@pytest.mark.parametrize("bad_version", [True, False, 1.0, "1", 2])
+def test_strict_literal_version_rejects_bool_float_and_string(bad_version):
+    tx_bad = {**_sample_transaction(), "protocol_version": bad_version}
+    with pytest.raises(ValidationError):
+        Transaction.model_validate(tx_bad)
+    with pytest.raises(ValidationError):
+        Transaction.model_validate_json(json.dumps(tx_bad))
+
+    vote_bad = {**_sample_vote(), "protocol_version": bad_version}
+    with pytest.raises(ValidationError):
+        Vote.model_validate(vote_bad)
+    with pytest.raises(ValidationError):
+        Vote.model_validate_json(json.dumps(vote_bad))
+
+
+@pytest.mark.parametrize("bad_view", [False, True, 0.0, "0", 1])
+def test_strict_literal_view_rejects_bool_float_and_string(bad_view):
+    vote_bad = {**_sample_vote(), "view": bad_view}
+    with pytest.raises(ValidationError):
+        Vote.model_validate(vote_bad)
+    with pytest.raises(ValidationError):
+        Vote.model_validate_json(json.dumps(vote_bad))
+
+    prop_bad = {**_sample_proposal(), "view": bad_view}
+    with pytest.raises(ValidationError):
+        Proposal.model_validate(prop_bad)
+
+
+@pytest.mark.parametrize("bad_quorum", [3.0, "3", True, 2, 4])
+def test_strict_literal_quorum_rejects_non_exact_int(bad_quorum):
+    genesis_bad = {**_sample_genesis(), "quorum": bad_quorum}
+    with pytest.raises(ValidationError):
+        Genesis.model_validate(genesis_bad)
+    with pytest.raises(ValidationError):
+        Genesis.model_validate_json(json.dumps(genesis_bad))
+
+
+@pytest.mark.parametrize("bad_height", [False, True, 0.0, "0", 1])
+def test_strict_literal_genesis_height_rejects_bool_float_and_string(bad_height):
+    genesis_bad = {**_sample_genesis(), "height": bad_height}
+    with pytest.raises(ValidationError):
+        Genesis.model_validate(genesis_bad)
+    with pytest.raises(ValidationError):
+        Genesis.model_validate_json(json.dumps(genesis_bad))
+
+
+def test_strict_literal_rejects_scientific_notation_in_json():
+    raw_tx = json.dumps(_sample_transaction()).replace(
+        '"protocol_version": 1', '"protocol_version": 1e0'
+    )
+    with pytest.raises(ValidationError):
+        Transaction.model_validate_json(raw_tx)
+
+    raw_vote = json.dumps(_sample_vote()).replace('"view": 0', '"view": 0e0')
+    with pytest.raises(ValidationError):
+        Vote.model_validate_json(raw_vote)
+
+    raw_genesis = json.dumps(_sample_genesis()).replace('"quorum": 3', '"quorum": 3e0')
+    with pytest.raises(ValidationError):
+        Genesis.model_validate_json(raw_genesis)
+
+
+def test_json_schema_preserves_exact_literal_constants():
+    vote_schema = Vote.model_json_schema()["properties"]
+    assert vote_schema["protocol_version"].get("const") == 1
+    assert vote_schema["view"].get("const") == 0
+
+    genesis_schema = Genesis.model_json_schema()["properties"]
+    assert genesis_schema["height"].get("const") == 0
+    assert genesis_schema["quorum"].get("const") == 3
+
+
 def test_health_and_node_status_schemas():
     health = HealthResponse(status="ok", node_id="node1", consensus_ready=False)
     assert health.model_dump() == {
@@ -130,7 +237,6 @@ def test_health_and_node_status_schemas():
     assert node_status.phase == "PROPOSE"
     assert node_status.sync_state == "SYNCED"
 
-    # Nullable phase allowed for SYNCING / INITIALIZING
     syncing_status = NodeStatus(
         protocol_version=1,
         chain_id="minivoting-dev",
@@ -148,27 +254,10 @@ def test_health_and_node_status_schemas():
 
 
 def test_genesis_record_validates_ordering_and_distinct_keys():
-    genesis = Genesis(
-        protocol_version=1,
-        chain_id="minivoting-wire-test-1",
-        height=0,
-        prev_hash=HASH_ZERO,
-        validators=[
-            ValidatorEntry(node_id="node1", public_key="1" * 64),
-            ValidatorEntry(node_id="node2", public_key="2" * 64),
-            ValidatorEntry(node_id="node3", public_key="3" * 64),
-            ValidatorEntry(node_id="node4", public_key="4" * 64),
-        ],
-        leader_id="node1",
-        quorum=3,
-        accounts=[AccountState(address=HASH_A, balance=100, nonce=0)],
-        max_block_bytes=262144,
-        max_transactions_per_block=128,
-    )
+    genesis = Genesis.model_validate(_sample_genesis())
     record = GenesisRecord(genesis=genesis, genesis_hash=HASH_B)
     assert record.genesis.height == 0
 
-    # Wrong validator order rejected
     with pytest.raises(ValidationError, match="ordered strictly"):
         Genesis(
             protocol_version=1,
@@ -194,27 +283,16 @@ def test_transaction_strict_typing_rejects_bool_float_extra_and_bad_hex():
     assert tx.amount == 20
     assert tx.nonce == 1
 
-    # Reject bool masquerading as int (T03)
-    bad_bool = {**_sample_transaction(), "amount": True}
     with pytest.raises(ValidationError):
-        Transaction.model_validate(bad_bool)
-
-    # Reject float amount (T03)
-    bad_float = {**_sample_transaction(), "amount": 20.0}
+        Transaction.model_validate({**_sample_transaction(), "amount": True})
     with pytest.raises(ValidationError):
-        Transaction.model_validate(bad_float)
-
-    # Reject amount = 0 or nonce = 0
+        Transaction.model_validate({**_sample_transaction(), "amount": 20.0})
     with pytest.raises(ValidationError):
         Transaction.model_validate({**_sample_transaction(), "amount": 0})
     with pytest.raises(ValidationError):
         Transaction.model_validate({**_sample_transaction(), "nonce": 0})
-
-    # Reject extra unknown field
     with pytest.raises(ValidationError):
         Transaction.model_validate({**_sample_transaction(), "extra_field": 1})
-
-    # Reject uppercase hex in hash/signature
     with pytest.raises(ValidationError):
         Transaction.model_validate({**_sample_transaction(), "tx_id": "A" * 64})
     with pytest.raises(ValidationError):
@@ -222,32 +300,12 @@ def test_transaction_strict_typing_rejects_bool_float_extra_and_bad_hex():
 
 
 def test_vote_and_certificates_with_map_signatures():
-    vote = Vote(
-        protocol_version=1,
-        chain_id="minivoting-wire-test-1",
-        height=1,
-        view=0,
-        phase="PREPARE",
-        block_hash=HASH_A,
-        sender_id="node2",
-        signature=SIG_A,
-    )
+    vote = Vote.model_validate(_sample_vote())
     assert vote.phase == "PREPARE"
 
-    # PROPOSE is not valid for Vote
     with pytest.raises(ValidationError):
-        Vote(
-            protocol_version=1,
-            chain_id="minivoting-wire-test-1",
-            height=1,
-            view=0,
-            phase="PROPOSE",  # type: ignore[arg-type]
-            block_hash=HASH_A,
-            sender_id="node1",
-            signature=SIG_A,
-        )
+        Vote.model_validate({**_sample_vote(), "phase": "PROPOSE"})
 
-    # PreparedCertificate & CommitCertificate require 3..4 distinct NodeId keys
     prep_cert = PreparedCertificate(
         protocol_version=1,
         chain_id="minivoting-wire-test-1",
@@ -274,7 +332,6 @@ def test_proposal_and_finalized_block_match_v1_fixture():
     assert prop.phase == "PROPOSE"
     assert prop.block.header.height == 1
 
-    # Block must contain at least 1 transaction
     with pytest.raises(ValidationError):
         Block(
             header=BlockHeader(

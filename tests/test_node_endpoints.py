@@ -1,4 +1,4 @@
-"""Tests for MiniVoting v1 API routing, HTTP wire guards, and scaffold behavior."""
+"""Tests for MiniVoting v1 API routing, strict HTTP wire guards, GET validation, and scaffold."""
 
 import json
 
@@ -6,7 +6,68 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api.app import create_app
-from src.api.schemas import MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES, MAX_TX_OR_VOTE_BODY_BYTES
+from src.api.schemas import (
+    MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES,
+    MAX_TX_OR_VOTE_BODY_BYTES,
+    MAX_UINT,
+)
+
+VALID_HASH = "a" * 64
+VALID_SIG = "b" * 128
+
+
+def _valid_tx_payload() -> dict:
+    return {
+        "protocol_version": 1,
+        "chain_id": "minivoting-dev",
+        "sender_public_key": VALID_HASH,
+        "sender": VALID_HASH,
+        "recipient": "c" * 64,
+        "amount": 20,
+        "nonce": 1,
+        "tx_id": "d" * 64,
+        "signature": VALID_SIG,
+    }
+
+
+def _valid_vote_payload(phase: str = "PREPARE") -> dict:
+    return {
+        "protocol_version": 1,
+        "chain_id": "minivoting-dev",
+        "height": 1,
+        "view": 0,
+        "phase": phase,
+        "block_hash": VALID_HASH,
+        "sender_id": "node2",
+        "signature": VALID_SIG,
+    }
+
+
+def _valid_proposal_payload() -> dict:
+    return {
+        "protocol_version": 1,
+        "chain_id": "minivoting-dev",
+        "height": 1,
+        "view": 0,
+        "phase": "PROPOSE",
+        "block_hash": VALID_HASH,
+        "sender_id": "node1",
+        "signature": VALID_SIG,
+        "block": {
+            "header": {
+                "protocol_version": 1,
+                "chain_id": "minivoting-dev",
+                "height": 1,
+                "prev_hash": "0" * 64,
+                "proposer_id": "node1",
+                "timestamp_ms": 1763784000000,
+                "tx_list_hash": VALID_HASH,
+                "state_hash": VALID_HASH,
+            },
+            "transactions": [_valid_tx_payload()],
+            "block_hash": VALID_HASH,
+        },
+    }
 
 
 @pytest.fixture(params=["node1", "node2", "node3", "node4"])
@@ -30,13 +91,16 @@ def test_all_nodes_protect_unimplemented_ledger_and_consensus_endpoints(client):
         "/metrics",
         "/blocks",
         "/blocks?from_height=0&limit=20",
+        f"/blocks?from_height={MAX_UINT}&limit=50",
         "/blocks/0",
-        "/blocks/1",
-        "/accounts/" + "a" * 64,
-        "/transactions/" + "b" * 64,
+        f"/blocks/{MAX_UINT}",
+        f"/accounts/{VALID_HASH}",
+        f"/transactions/{VALID_HASH}",
         "/consensus/proposal?height=1",
+        f"/consensus/proposal?height={MAX_UINT}",
         "/consensus/status?height=1",
         "/consensus/1",
+        f"/consensus/{MAX_UINT}",
     ]
 
     for path in endpoints:
@@ -48,34 +112,163 @@ def test_all_nodes_protect_unimplemented_ledger_and_consensus_endpoints(client):
 
 def test_static_consensus_routes_are_not_shadowed_by_dynamic_height_route():
     c = TestClient(create_app("node1"))
-    # Missing required query param ?height=H hits the static route validation (422 INVALID_REQUEST)
-    # rather than failing integer parsing for dynamic /consensus/{height}
     for static_path in ["/consensus/proposal", "/consensus/status"]:
         res = c.get(static_path)
         assert res.status_code == 422
         body = res.json()
         assert body["detail"]["code"] == "INVALID_REQUEST"
-        assert any("height" in f["path"] for f in body["detail"]["fields"])
+        assert any(f["path"] == "height" for f in body["detail"]["fields"])
 
-    # Valid query param height >= 1 reaches the static route handler (503 in scaffold)
     for static_path in ["/consensus/proposal?height=1", "/consensus/status?height=1"]:
         res = c.get(static_path)
         assert res.status_code == 503
         assert res.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
 
 
-def test_blocks_pagination_limit_enforces_v1_bounds():
+@pytest.mark.parametrize(
+    "invalid_url",
+    [
+        # Block height path validation: negative, > MAX_UINT, +sign, float, non-numeric
+        "/blocks/-1",
+        f"/blocks/{MAX_UINT + 1}",
+        "/blocks/+1",
+        "/blocks/%2B1",
+        "/blocks/1.0",
+        "/blocks/abc",
+        # Consensus height path validation: 0 forbidden, negative, > MAX_UINT, +sign, float
+        "/consensus/0",
+        "/consensus/-1",
+        f"/consensus/{MAX_UINT + 1}",
+        "/consensus/+1",
+        "/consensus/1.0",
+        # Consensus static query height validation
+        "/consensus/proposal?height=0",
+        "/consensus/proposal?height=-1",
+        f"/consensus/proposal?height={MAX_UINT + 1}",
+        "/consensus/proposal?height=%2B1",
+        "/consensus/proposal?height=1.0",
+        "/consensus/proposal?height=1&unexpected=1",
+        "/consensus/status?height=0",
+        "/consensus/status?height=%2B1",
+        "/consensus/status?height=1.0",
+        # Blocks pagination query validation
+        "/blocks?limit=0",
+        "/blocks?limit=51",
+        "/blocks?limit=%2B20",
+        "/blocks?limit=20.0",
+        "/blocks?from_height=-1",
+        f"/blocks?from_height={MAX_UINT + 1}",
+        "/blocks?from_height=1.0",
+        "/blocks?from_height=%2B1",
+        "/blocks?unexpected=1",
+        "/blocks?limit=10&limit=20",
+        # Hash32 path validation for tx_id and address
+        "/transactions/bad-id",
+        f"/transactions/{'A' * 64}",
+        f"/transactions/{'a' * 63}",
+        "/accounts/bad-address",
+        f"/accounts/{'A' * 64}",
+        # Unexpected query parameters on zero-query GET routes
+        "/health?unexpected=1",
+        "/status?unexpected=1",
+        "/metrics?unexpected=1",
+        "/blocks/0?unexpected=1",
+        f"/transactions/{VALID_HASH}?unexpected=1",
+        f"/accounts/{VALID_HASH}?unexpected=1",
+        "/consensus/1?unexpected=1",
+    ],
+)
+def test_get_validation_rejects_out_of_contract_params(invalid_url: str):
     c = TestClient(create_app("node1"))
-    for bad_query in ["limit=0", "limit=51", "from_height=-1"]:
-        res = c.get(f"/blocks?{bad_query}")
-        assert res.status_code == 422
+    res = c.get(invalid_url)
+    assert res.status_code == 422, f"{invalid_url} returned {res.status_code}: {res.text}"
+    body = res.json()
+    assert body["detail"]["code"] == "INVALID_REQUEST"
+    assert isinstance(body["detail"]["fields"], list)
+    assert len(body["detail"]["fields"]) > 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/health",
+        "/status",
+        "/metrics",
+        "/blocks",
+        "/blocks/0",
+        "/consensus/1",
+        f"/transactions/{VALID_HASH}",
+        f"/accounts/{VALID_HASH}",
+    ],
+)
+def test_get_requests_with_body_are_rejected(path: str):
+    c = TestClient(create_app("node1"))
+    res = c.request("GET", path, content=b'{"unexpected":true}')
+    assert res.status_code == 422
+    assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+
+def test_post_rejects_negative_zero_and_float_tokens_before_handler():
+    c = TestClient(create_app("node1"))
+    headers = {"Content-Type": "application/json"}
+
+    # Vote with "view": -0 must be rejected (422), NOT coerced to 0 and passed to 503 handler
+    raw_vote_neg0 = json.dumps(_valid_vote_payload()).replace('"view": 0', '"view": -0')
+    res_vote = c.post("/peer/prepare", content=raw_vote_neg0.encode("utf-8"), headers=headers)
+    assert res_vote.status_code == 422
+    assert res_vote.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # Proposal with nested block.header.timestamp_ms = -0 must be rejected
+    raw_prop_neg0 = json.dumps(_valid_proposal_payload()).replace(
+        '"timestamp_ms": 1763784000000', '"timestamp_ms": -0'
+    )
+    res_prop = c.post("/peer/propose", content=raw_prop_neg0.encode("utf-8"), headers=headers)
+    assert res_prop.status_code == 422
+    assert res_prop.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # Nested UInt with -0, float, or scientific notation must be rejected
+    for bad_token in ["-0", "1.0", "1e0", "20.0", "2e1"]:
+        raw_tx = json.dumps(_valid_tx_payload()).replace('"amount": 20', f'"amount": {bad_token}')
+        res_tx = c.post("/transactions", content=raw_tx.encode("utf-8"), headers=headers)
+        assert res_tx.status_code == 422, f"token {bad_token} returned {res_tx.status_code}"
+        assert res_tx.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # Strict boolean/float on Literal constants via HTTP must also be rejected (NOT 503)
+    for bad_version in ["true", "false", "1.0", "1e0", '"1"']:
+        raw_tx = json.dumps(_valid_tx_payload()).replace(
+            '"protocol_version": 1', f'"protocol_version": {bad_version}'
+        )
+        res = c.post("/transactions", content=raw_tx.encode("utf-8"), headers=headers)
+        assert res.status_code == 422, f"version={bad_version} returned {res.status_code}"
         assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    for bad_view in ["false", "true", "0.0", "0e0", '"0"']:
+        raw_vote = json.dumps(_valid_vote_payload()).replace('"view": 0', f'"view": {bad_view}')
+        res = c.post("/peer/prepare", content=raw_vote.encode("utf-8"), headers=headers)
+        assert res.status_code == 422, f"view={bad_view} returned {res.status_code}"
+        assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # Valid integer payloads still reach the scaffold handler and return 503 CONSENSUS_NOT_READY
+    res_valid_vote = c.post(
+        "/peer/prepare",
+        content=json.dumps(_valid_vote_payload()).encode("utf-8"),
+        headers=headers,
+    )
+    assert res_valid_vote.status_code == 503
+    assert res_valid_vote.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
+
+    res_valid_tx = c.post(
+        "/transactions",
+        content=json.dumps(_valid_tx_payload()).encode("utf-8"),
+        headers=headers,
+    )
+    assert res_valid_tx.status_code == 503
+    assert res_valid_tx.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
 
 
 def test_wire_guard_rejects_oversized_payloads_per_route():
     c = TestClient(create_app("node1"))
 
-    # 4 KiB + 1 byte rejected on /transactions, /peer/prepare, /peer/commit
     oversized_small = b"{" + b" " * MAX_TX_OR_VOTE_BODY_BYTES + b"}"
     for route in ["/transactions", "/peer/prepare", "/peer/commit"]:
         res = c.post(
@@ -86,7 +279,6 @@ def test_wire_guard_rejects_oversized_payloads_per_route():
         assert res.status_code == 413
         assert res.json()["detail"]["code"] == "PAYLOAD_TOO_LARGE"
 
-    # 512 KiB + 1 byte rejected on /peer/propose, /peer/finalized
     oversized_large = b"{" + b" " * MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES + b"}"
     for route in ["/peer/propose", "/peer/finalized"]:
         res = c.post(
@@ -122,17 +314,14 @@ def test_wire_guard_rejects_duplicate_json_keys_bom_and_nan():
     c = TestClient(create_app("node1"))
     headers = {"Content-Type": "application/json"}
 
-    # Duplicate JSON keys
     res_dup = c.post("/peer/prepare", content=b'{"height":1,"height":2}', headers=headers)
     assert res_dup.status_code == 400
     assert res_dup.json()["detail"]["code"] == "MALFORMED_JSON"
 
-    # UTF-8 BOM
     res_bom = c.post("/peer/prepare", content=b"\xef\xbb\xbf{}", headers=headers)
     assert res_bom.status_code == 400
     assert res_bom.json()["detail"]["code"] == "MALFORMED_JSON"
 
-    # NaN constant
     res_nan = c.post("/peer/prepare", content=b'{"height":NaN}', headers=headers)
     assert res_nan.status_code == 400
     assert res_nan.json()["detail"]["code"] == "MALFORMED_JSON"

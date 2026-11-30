@@ -8,9 +8,9 @@ Aligned 100% with the MiniVoting v1 communication contract (PR #27):
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, field_validator
 
 # -----------------------------------------------------------------------------
 # MiniVoting v1 Constants, Limits & Default Timeouts
@@ -45,12 +45,29 @@ MAX_FAST_RETRIES: int = 5
 
 
 # -----------------------------------------------------------------------------
+# Strict Integer Constant Helpers (prevents Pydantic Literal bool/float coercion)
+# -----------------------------------------------------------------------------
+
+
+def _strict_exact_int(expected: int) -> BeforeValidator:
+    """Reject booleans, floats, and strings before Pydantic Literal matching."""
+
+    def _check(value: Any) -> int:
+        if type(value) is not int or value != expected:
+            raise ValueError(f"Input must be the exact integer {expected}")
+        return value
+
+    return BeforeValidator(_check)
+
+
+# -----------------------------------------------------------------------------
 # Constrained Primitive Types (wire-models.md §1)
 # -----------------------------------------------------------------------------
 
-Version = Literal[1]
-View = Literal[0]
-Quorum = Literal[3]
+Version = Annotated[Literal[1], _strict_exact_int(1)]
+View = Annotated[Literal[0], _strict_exact_int(0)]
+Quorum = Annotated[Literal[3], _strict_exact_int(3)]
+GenesisHeight = Annotated[Literal[0], _strict_exact_int(0)]
 NodeId = Literal["node1", "node2", "node3", "node4"]
 
 ChainId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
@@ -148,7 +165,7 @@ class Genesis(StrictWireModel):
 
     protocol_version: Version
     chain_id: ChainId
-    height: Literal[0]
+    height: GenesisHeight
     prev_hash: Hash32
     validators: list[ValidatorEntry] = Field(min_length=4, max_length=4)
     leader_id: NodeId

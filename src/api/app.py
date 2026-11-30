@@ -1,8 +1,11 @@
 """MiniVoting Node HTTP API scaffold aligned with MiniVoting v1.
 
-Provides process health, strict request boundary enforcement (body size limits,
-Content-Encoding, Content-Type, duplicate JSON key rejection, standardized error
-envelope, Cache-Control: no-store), and route skeletons for client and peer APIs.
+Provides process health, strict request boundary enforcement (per-route body
+size limits, Content-Encoding, Content-Type, strict JSON token validation
+rejecting duplicate keys / BOM / NaN / Infinity / -0 / floats, strict GET
+path/query/body validation, standardized error envelope, Cache-Control:
+no-store), and route skeletons for client and peer APIs.
+
 Consensus and persistent ledger endpoints intentionally return 503
 CONSENSUS_NOT_READY until W2/W3 integration.
 """
@@ -11,10 +14,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -44,6 +49,9 @@ from src.api.schemas import (
 )
 from src.network.config import NodeConfig, load_cluster_config
 
+_UNSIGNED_ASCII_DECIMAL_RE = re.compile(r"^[0-9]+$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
 POST_ROUTE_BODY_LIMITS: dict[str, int] = {
     "/transactions": MAX_TX_OR_VOTE_BODY_BYTES,
     "/peer/prepare": MAX_TX_OR_VOTE_BODY_BYTES,
@@ -51,6 +59,35 @@ POST_ROUTE_BODY_LIMITS: dict[str, int] = {
     "/peer/propose": MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES,
     "/peer/finalized": MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES,
 }
+
+# Allowed query parameter names per GET API route (empty set = no query allowed).
+_GET_STATIC_ALLOWED_QUERY: dict[str, frozenset[str]] = {
+    "/health": frozenset(),
+    "/status": frozenset(),
+    "/metrics": frozenset(),
+    "/blocks": frozenset({"from_height", "limit"}),
+    "/consensus/proposal": frozenset({"height"}),
+    "/consensus/status": frozenset({"height"}),
+}
+
+_GET_DYNAMIC_API_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^/transactions/[^/]+$"),
+    re.compile(r"^/accounts/[^/]+$"),
+    re.compile(r"^/blocks/[^/]+$"),
+    re.compile(r"^/consensus/[^/]+$"),
+)
+
+_DOCS_EXEMPT_PATHS: frozenset[str] = frozenset(
+    {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+)
+
+
+class _MalformedJsonError(ValueError):
+    """Raised on malformed UTF-8/JSON, BOM, duplicate keys, or NaN/Infinity."""
+
+
+class _InvalidNumberTokenError(ValueError):
+    """Raised on non-integer JSON tokens such as -0, fractions, or exponents."""
 
 
 def _error_json_response(
@@ -69,27 +106,84 @@ def _error_json_response(
     )
 
 
+def _raise_invalid_request(path: str, reason: str) -> None:
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail={
+            "code": "INVALID_REQUEST",
+            "message": "Request validation failed.",
+            "fields": [{"path": path, "reason": reason}],
+        },
+    )
+
+
+def _parse_unsigned_decimal_param(
+    raw: str,
+    *,
+    name: str,
+    minimum: int,
+    maximum: int,
+) -> int:
+    """Validate raw path/query integer using unsigned ASCII decimal digits only."""
+    if not _UNSIGNED_ASCII_DECIMAL_RE.fullmatch(raw):
+        _raise_invalid_request(
+            name,
+            "Must be an unsigned ASCII decimal integer without sign, decimal point, or whitespace.",
+        )
+    value = int(raw)
+    if value < minimum or value > maximum:
+        _raise_invalid_request(name, f"Must be between {minimum} and {maximum}.")
+    return value
+
+
+def _validate_hash32_param(raw: str, *, name: str) -> str:
+    if not _HEX64_RE.fullmatch(raw):
+        _raise_invalid_request(name, "Must be exactly 64 lowercase hexadecimal characters.")
+    return raw
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError(f"Duplicate JSON key: {key}")
+            raise _MalformedJsonError(f"Duplicate JSON key: {key}")
         obj[key] = value
     return obj
 
 
 def _reject_non_finite_constant(token: str) -> Any:
-    raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+    raise _MalformedJsonError(f"Non-standard JSON constant not allowed: {token}")
+
+
+def _reject_float_token(token: str) -> Any:
+    raise _InvalidNumberTokenError(f"Non-integer JSON number token not allowed: {token}")
+
+
+def _reject_negative_zero_int(token: str) -> int:
+    if token == "-0":
+        raise _InvalidNumberTokenError("Negative zero (-0) token is not allowed.")
+    return int(token)
+
+
+def _allowed_query_keys_for_get(path: str) -> frozenset[str] | None:
+    if path in _GET_STATIC_ALLOWED_QUERY:
+        return _GET_STATIC_ALLOWED_QUERY[path]
+    if any(pattern.fullmatch(path) for pattern in _GET_DYNAMIC_API_PATTERNS):
+        return frozenset()
+    return None
 
 
 class MiniVotingWireGuardMiddleware:
     """ASGI middleware enforcing MiniVoting v1 HTTP wire conventions.
 
     - Adds `Cache-Control: no-store` to dynamic API responses.
-    - Rejects unsupported `Content-Encoding` (415) and non-JSON `Content-Type` (415).
+    - Rejects non-empty bodies and unexpected/duplicate query parameters on API GET routes (422).
+    - Rejects unsupported `Content-Encoding` (415) and non-JSON `Content-Type` (415) on POST.
     - Enforces per-route actual byte limits while streaming body chunks, even when
       `Content-Length` is omitted or chunked transfer encoding is used (413).
-    - Rejects UTF-8 BOM, invalid UTF-8, duplicate JSON keys, and NaN/Infinity (400).
+    - Rejects UTF-8 BOM, invalid UTF-8, duplicate JSON keys, NaN/Infinity (400 MALFORMED_JSON),
+      and `-0` / fractional / exponent numeric tokens before parsing loses token info
+      (422 INVALID_REQUEST).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -113,7 +207,77 @@ class MiniVotingWireGuardMiddleware:
                 message = {**message, "headers": raw_headers}
             await send(message)
 
+        if method == "GET" and path not in _DOCS_EXEMPT_PATHS:
+            allowed_keys = _allowed_query_keys_for_get(path)
+            if allowed_keys is not None:
+                raw_qs = scope.get("query_string", b"").decode("latin-1")
+                if raw_qs:
+                    pairs = parse_qsl(raw_qs, keep_blank_values=True)
+                    seen_keys: set[str] = set()
+                    invalid_fields: list[dict[str, str]] = []
+                    for key, _val in pairs:
+                        if key not in allowed_keys:
+                            invalid_fields.append(
+                                {"path": key, "reason": "Unexpected query parameter."}
+                            )
+                        elif key in seen_keys:
+                            invalid_fields.append(
+                                {"path": key, "reason": "Duplicate query parameter."}
+                            )
+                        seen_keys.add(key)
+                    if invalid_fields:
+                        resp = _error_json_response(
+                            status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "INVALID_REQUEST",
+                            "Invalid query parameters.",
+                            fields=invalid_fields,
+                        )
+                        await resp(scope, receive, send)
+                        return
+
+                # Reject non-empty GET request body (streaming check even without Content-Length).
+                has_body = False
+                while True:
+                    msg = await receive()
+                    if msg["type"] != "http.request":
+                        break
+                    if msg.get("body", b""):
+                        has_body = True
+                        break
+                    if not msg.get("more_body", False):
+                        break
+                if has_body:
+                    resp = _error_json_response(
+                        status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        "INVALID_REQUEST",
+                        "GET requests must not include a request body.",
+                        fields=[{"path": "body", "reason": "Body is not allowed on GET requests."}],
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+                async def empty_receive() -> Message:
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                await self.app(scope, empty_receive, send_with_no_store)
+                return
+
         if method == "POST" and path in POST_ROUTE_BODY_LIMITS:
+            raw_qs = scope.get("query_string", b"").decode("latin-1")
+            if raw_qs:
+                pairs = parse_qsl(raw_qs, keep_blank_values=True)
+                invalid_fields = [
+                    {"path": key, "reason": "Unexpected query parameter."} for key, _ in pairs
+                ]
+                resp = _error_json_response(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "INVALID_REQUEST",
+                    "Query parameters are not allowed on this endpoint.",
+                    fields=invalid_fields,
+                )
+                await resp(scope, receive, send)
+                return
+
             encoding_raw = headers.get(b"content-encoding")
             if encoding_raw is not None:
                 encoding = encoding_raw.decode("latin-1").strip().lower()
@@ -187,9 +351,20 @@ class MiniVotingWireGuardMiddleware:
                 json.loads(
                     text,
                     object_pairs_hook=_reject_duplicate_keys,
+                    parse_float=_reject_float_token,
+                    parse_int=_reject_negative_zero_int,
                     parse_constant=_reject_non_finite_constant,
                 )
-            except (UnicodeDecodeError, ValueError):
+            except _InvalidNumberTokenError as exc:
+                resp = _error_json_response(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "INVALID_REQUEST",
+                    str(exc),
+                    fields=[{"path": "/", "reason": str(exc)}],
+                )
+                await resp(scope, receive, send)
+                return
+            except (UnicodeDecodeError, _MalformedJsonError, json.JSONDecodeError):
                 resp = _error_json_response(
                     status.HTTP_400_BAD_REQUEST,
                     "MALFORMED_JSON",
@@ -211,6 +386,54 @@ class MiniVotingWireGuardMiddleware:
             return
 
         await self.app(scope, receive, send_with_no_store)
+
+
+# -----------------------------------------------------------------------------
+# Strict GET Path & Query Dependencies
+# -----------------------------------------------------------------------------
+
+
+def _dep_tx_id(tx_id: str) -> str:
+    return _validate_hash32_param(tx_id, name="tx_id")
+
+
+def _dep_address(address: str) -> str:
+    return _validate_hash32_param(address, name="address")
+
+
+def _dep_block_height_path(height: str) -> int:
+    return _parse_unsigned_decimal_param(height, name="height", minimum=0, maximum=MAX_UINT)
+
+
+def _dep_consensus_height_path(height: str) -> int:
+    return _parse_unsigned_decimal_param(height, name="height", minimum=1, maximum=MAX_UINT)
+
+
+def _dep_consensus_height_query(request: Request) -> int:
+    raw = request.query_params.get("height")
+    if raw is None:
+        _raise_invalid_request("height", "Missing required query parameter.")
+    return _parse_unsigned_decimal_param(raw, name="height", minimum=1, maximum=MAX_UINT)
+
+
+def _dep_blocks_pagination(request: Request) -> tuple[int, int]:
+    raw_from = request.query_params.get("from_height")
+    raw_limit = request.query_params.get("limit")
+    from_height = (
+        0
+        if raw_from is None
+        else _parse_unsigned_decimal_param(
+            raw_from, name="from_height", minimum=0, maximum=MAX_UINT
+        )
+    )
+    limit = (
+        DEFAULT_BLOCK_PAGE_LIMIT
+        if raw_limit is None
+        else _parse_unsigned_decimal_param(
+            raw_limit, name="limit", minimum=1, maximum=MAX_BLOCK_PAGE_LIMIT
+        )
+    )
+    return from_height, limit
 
 
 def create_app(
@@ -346,7 +569,7 @@ def create_app(
         summary="Query Transaction Status",
         tags=["Ledger"],
     )
-    def get_transaction(tx_id: str) -> None:
+    def get_transaction(tx_id: str = Depends(_dep_tx_id)) -> None:
         """Query local status (pending/proposed/committed/rejected/local-unknown)."""
         raise not_ready_exception
 
@@ -357,7 +580,7 @@ def create_app(
         summary="Query Committed Account State",
         tags=["Ledger"],
     )
-    def get_account(address: str) -> None:
+    def get_account(address: str = Depends(_dep_address)) -> None:
         """Query committed account balance and nonce snapshot."""
         raise not_ready_exception
 
@@ -368,10 +591,7 @@ def create_app(
         summary="List Committed Blocks",
         tags=["Ledger"],
     )
-    def list_blocks(
-        from_height: int = Query(default=0, ge=0, le=MAX_UINT),
-        limit: int = Query(default=DEFAULT_BLOCK_PAGE_LIMIT, ge=1, le=MAX_BLOCK_PAGE_LIMIT),
-    ) -> None:
+    def list_blocks(_pagination: tuple[int, int] = Depends(_dep_blocks_pagination)) -> None:
         """Paginated list of committed blocks in ascending height order."""
         raise not_ready_exception
 
@@ -386,7 +606,7 @@ def create_app(
         summary="Get Block Record by Height",
         tags=["Ledger"],
     )
-    def get_block(height: int) -> None:
+    def get_block(height: int = Depends(_dep_block_height_path)) -> None:
         """Return GenesisRecord at height 0 or FinalizedBlock at positive height."""
         raise not_ready_exception
 
@@ -406,7 +626,7 @@ def create_app(
         summary="Fetch Stored Proposal for Height",
         tags=["Consensus"],
     )
-    def get_consensus_proposal(height: int = Query(..., ge=1, le=MAX_UINT)) -> None:
+    def get_consensus_proposal(height: int = Depends(_dep_consensus_height_query)) -> None:
         """Pull verified proposal stored for a round or committed block."""
         raise not_ready_exception
 
@@ -421,7 +641,7 @@ def create_app(
         summary="Probe Peer Round Status",
         tags=["Consensus"],
     )
-    def get_consensus_status(height: int = Query(..., ge=1, le=MAX_UINT)) -> None:
+    def get_consensus_status(height: int = Depends(_dep_consensus_height_query)) -> None:
         """Pull round status for slow probing when STALLED."""
         raise not_ready_exception
 
@@ -436,7 +656,7 @@ def create_app(
         summary="Inspect Consensus View for Height",
         tags=["Consensus"],
     )
-    def get_consensus_view(height: int) -> None:
+    def get_consensus_view(height: int = Depends(_dep_consensus_height_path)) -> None:
         """Return round status, proposal, voter IDs, certificate, and vote events."""
         raise not_ready_exception
 

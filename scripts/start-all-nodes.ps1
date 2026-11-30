@@ -1,7 +1,9 @@
 ﻿# Script khởi động 4 validator nodes của MiniVoting
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
-$pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
+$projectRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\', '/')
+$pythonPath = [System.IO.Path]::GetFullPath((Join-Path $projectRoot '.venv\Scripts\python.exe'))
+
+. (Join-Path $PSScriptRoot 'node-process-lib.ps1')
 
 if (-not (Test-Path -LiteralPath $pythonPath)) {
     throw 'Môi trường ảo .venv không tồn tại. Hãy cài đặt theo README.md trước.'
@@ -17,23 +19,34 @@ if (-not (Test-Path -LiteralPath $runDir)) {
 
 $pidsFile = Join-Path $runDir 'nodes.json'
 
-# Kiểm tra xem các node đã chạy từ trước chưa
+# Kiểm tra xem có node MiniVoting nào thuộc workspace này đang chạy hay entry chưa xử lý không
 if (Test-Path -LiteralPath $pidsFile) {
     try {
-        $existing = Get-Content -LiteralPath $pidsFile -Raw | ConvertFrom-Json
-        $stillRunning = @()
-        foreach ($item in $existing.nodes) {
-            $p = Get-Process -Id $item.pid -ErrorAction SilentlyContinue
+        $existing = Get-Content -LiteralPath $pidsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $stillVerified = @()
+        $unverified = @()
+        foreach ($item in @($existing.nodes)) {
+            $p = Get-Process -Id ([int]$item.pid) -ErrorAction SilentlyContinue
             if ($null -ne $p) {
-                $stillRunning += $item
+                $info = Get-MiniVotingLiveProcessInfo -ProcessId ([int]$item.pid)
+                $check = Test-MiniVotingNodeProcess -Entry $item -ProcessInfo $info
+                if ($check.Verified) {
+                    $stillVerified += $item
+                } else {
+                    $unverified += $item
+                }
             }
         }
-        if ($stillRunning.Count -gt 0) {
-            Write-Warning "Đã có $($stillRunning.Count) node đang chạy. Dùng scripts/stop-all-nodes.ps1 trước."
+        if ($stillVerified.Count -gt 0) {
+            Write-Warning "Đã có $($stillVerified.Count) node MiniVoting của repo đang chạy. Dùng scripts/stop-all-nodes.ps1 trước."
+            exit 1
+        }
+        if ($unverified.Count -gt 0) {
+            Write-Warning "Tồn tại $($unverified.Count) entry chưa xác minh trong .run/nodes.json. Hãy kiểm tra trước khi khởi động lại."
             exit 1
         }
     } catch {
-        # File cũ bị lỗi, ghi đè
+        Write-Warning "File .run/nodes.json cũ không đọc được; sẽ tạo mới sau khi khởi động."
     }
 }
 
@@ -43,13 +56,13 @@ $startedNodes = @()
 
 foreach ($node in $configuration.nodes) {
     # Đảm bảo thư mục dữ liệu của từng node tồn tại độc lập
-    $nodeDataDir = Join-Path $projectRoot $node.data_dir
+    $nodeDataDir = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $node.data_dir))
     if (-not (Test-Path -LiteralPath $nodeDataDir)) {
         New-Item -ItemType Directory -Path $nodeDataDir -Force | Out-Null
     }
 
-    $arguments = "-m uvicorn src.api.app:app --host $($node.host) --port $($node.port)"
-    
+    $arguments = Get-MiniVotingNodeArguments -Workspace $projectRoot -HostAddress $node.host -Port ([int]$node.port)
+
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $pythonPath
     $psi.Arguments = $arguments
@@ -59,26 +72,34 @@ foreach ($node in $configuration.nodes) {
     $psi.EnvironmentVariables["NODE_ID"] = $node.id
 
     $process = [System.Diagnostics.Process]::Start($psi)
-    
+    $startTimeUtc = $process.StartTime.ToUniversalTime().ToString("o")
+
     $startedNodes += [PSCustomObject]@{
-        id = $node.id
-        pid = $process.Id
-        host = $node.host
-        port = $node.port
-        data_dir = $node.data_dir
+        id             = $node.id
+        pid            = $process.Id
+        start_time_utc = $startTimeUtc
+        interpreter    = $pythonPath
+        workspace      = $projectRoot
+        host           = $node.host
+        port           = [int]$node.port
+        data_dir       = $nodeDataDir
     }
-    
+
     Write-Host "  -> Đã khởi tạo $($node.id) tại http://$($node.host):$($node.port) (PID: $($process.Id))"
 }
 
-# Lưu danh sách PID vào .run/nodes.json
+# Lưu đầy đủ dấu vết nhận dạng tiến trình vào .run/nodes.json
 $runtimeInfo = [PSCustomObject]@{
-    started_at = (Get-Date).ToString("o")
-    workspace = $projectRoot
-    nodes = $startedNodes
+    schema_version = 2
+    started_at     = (Get-Date).ToUniversalTime().ToString("o")
+    workspace      = $projectRoot
+    interpreter    = $pythonPath
+    nodes          = $startedNodes
 }
 
-$runtimeInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $pidsFile -Encoding UTF8
+$jsonText = $runtimeInfo | ConvertTo-Json -Depth 5
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($pidsFile, $jsonText + "`n", $utf8NoBom)
 
 # Chờ và kiểm tra /health trên cả 4 node (timeout 15 giây)
 Write-Host "`nĐang kiểm tra phản hồi /health của 4 node..." -ForegroundColor Cyan
@@ -109,8 +130,8 @@ $table = foreach ($node in $startedNodes) {
     $isOk = $healthOk.ContainsKey($node.id)
     [PSCustomObject]@{
         NodeId = $node.id
-        Port = $node.port
-        PID = $node.pid
+        Port   = $node.port
+        PID    = $node.pid
         Health = if ($isOk) { "OK (200)" } else { "TIMEOUT / CHƯA PHẢN HỒI" }
     }
 }

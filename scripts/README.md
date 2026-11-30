@@ -7,8 +7,9 @@ Thư mục này chứa các script PowerShell và Python phục vụ khởi ch�
 | Script | Ngôn ngữ | Chức năng | Lưu ý an toàn |
 |---|---|---|---|
 | `scripts/run-node.ps1` | PowerShell | Khởi chạy 1 node ở foreground (`-NodeId node1..node4`) | Phù hợp debug đơn lẻ; Ctrl+C để dừng |
-| `scripts/start-all-nodes.ps1` | PowerShell | Khởi chạy cùng lúc 4 node ở background, lưu PID vào `.run/nodes.json`, thăm dò `/health` | Chờ 4 node phản hồi 200 OK |
-| `scripts/stop-all-nodes.ps1` | PowerShell | Dừng an toàn 4 tiến trình node theo PID | **Kiểm tra quyền sở hữu và CommandLine**, kiên quyết không kill tiến trình ngoài repo |
+| `scripts/start-all-nodes.ps1` | PowerShell | Khởi chạy cùng lúc 4 node ở background (`--app-dir`, `--host`, `--port`), lưu PID + thời điểm tạo + interpreter + workspace vào `.run/nodes.json`, thăm dò `/health` | Chờ 4 node phản hồi 200 OK |
+| `scripts/stop-all-nodes.ps1` | PowerShell | Dừng an toàn 4 tiến trình node theo `.run/nodes.json` | **Đối chiếu đủ PID + thời điểm tạo + interpreter + command line (`uvicorn`, `--app-dir`, `--host`, `--port`)**; bỏ qua và giữ lại entry nếu không xác minh được |
+| `scripts/node-process-lib.ps1` | PowerShell | Thư viện xác minh quyền sở hữu tiến trình dùng chung cho `start`/`stop`/`status` | Hỗ trợ tiêm process double trong kiểm thử tự động |
 | `scripts/status-nodes.ps1` | PowerShell | Báo cáo trạng thái sống/chết (PID) và kết quả `/health` của 4 node | Dùng theo dõi cụm node nhanh |
 | `scripts/generate-dev-keys.py` | Python | Khởi tạo 4 thư mục dữ liệu độc lập và placeholder khóa | Thư mục `data/` và `keys/` được `.gitignore` bảo vệ |
 | `scripts/setup-github.ps1` | PowerShell | Thiết lập labels, milestones và protection rules trên GitHub | Dùng cho nhóm trưởng khi khởi tạo repo |

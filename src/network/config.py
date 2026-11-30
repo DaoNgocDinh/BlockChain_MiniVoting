@@ -1,8 +1,9 @@
 """Network, cluster, and runtime timeout configuration for MiniVoting nodes.
 
-Provides topology validation, peer discovery, strict per-node storage/key
-isolation, and validated runtime timeout overrides (env > config > defaults)
-aligned with MiniVoting v1.
+Provides strict MiniVoting v1 topology validation (fixed node1..node4 and leader
+node1), OS-normalized absolute path uniqueness checks for per-node DB/key
+isolation, peer discovery, and validated runtime timeout overrides
+(env > config > defaults).
 """
 
 from __future__ import annotations
@@ -10,10 +11,18 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+EXPECTED_NODE_IDS: tuple[str, ...] = ("node1", "node2", "node3", "node4")
+EXPECTED_LEADER_ID: str = "node1"
+EXPECTED_QUORUM: int = 3
+MIN_TCP_PORT: int = 1
+MAX_TCP_PORT: int = 65535
+_CHAIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 DEFAULT_PEER_REQUEST_TIMEOUT_S: float = 1.0
 DEFAULT_PROPOSAL_TIMEOUT_S: float = 5.0
@@ -30,6 +39,21 @@ RUNTIME_ENV_KEYS: dict[str, str] = {
     "stalled_probe_interval_s": "MINIVOTING_STALLED_PROBE_INTERVAL_S",
     "stalled_probe_jitter_s": "MINIVOTING_STALLED_PROBE_JITTER_S",
 }
+
+
+def _normalize_path_key(path: Path) -> str:
+    """Return an OS-normalized comparison key (handles .., symlinks, and Windows case)."""
+    resolved = path.resolve()
+    return os.path.normcase(os.path.normpath(str(resolved)))
+
+
+def _resolve_node_path(raw_value: Any, field_name: str, root: Path) -> Path:
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        raise ValueError(f"Node field '{field_name}' must be a non-empty path string")
+    candidate = Path(raw_value.strip())
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    return candidate.resolve()
 
 
 @dataclass(frozen=True)
@@ -125,7 +149,7 @@ def load_runtime_timeouts(
 
 @dataclass(frozen=True)
 class NodeConfig:
-    """Individual validator node configuration."""
+    """Individual validator node configuration with resolved, verified paths."""
 
     id: str
     host: str
@@ -149,10 +173,11 @@ class ClusterConfig:
     genesis_status: str
     nodes: dict[str, NodeConfig]
     runtime: RuntimeTimeouts = RuntimeTimeouts()
+    project_root: Path | None = None
 
     def get_node(self, node_id: str) -> NodeConfig:
         if node_id not in self.nodes:
-            valid_ids = ", ".join(sorted(self.nodes.keys()))
+            valid_ids = ", ".join(EXPECTED_NODE_IDS)
             raise ValueError(f"Unknown node ID '{node_id}'. Valid IDs: {valid_ids}")
         return self.nodes[node_id]
 
@@ -164,94 +189,143 @@ class ClusterConfig:
     def is_leader(self, node_id: str) -> bool:
         return node_id == self.leader_id
 
-    def ensure_directories(self, project_root: Path | None = None) -> None:
-        """Create isolated data directories and key directories for each node."""
-        root = project_root or Path.cwd()
+    def ensure_directories(self) -> None:
+        """Create the already-verified isolated data and key parent directories."""
         for node in self.nodes.values():
-            abs_data = (root / node.data_dir).resolve()
-            abs_key_dir = (root / node.key_path).parent.resolve()
-            abs_data.mkdir(parents=True, exist_ok=True)
-            abs_key_dir.mkdir(parents=True, exist_ok=True)
+            node.data_dir.mkdir(parents=True, exist_ok=True)
+            node.key_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _infer_project_root(resolved_config_path: Path, project_root: Path | str | None) -> Path:
+    if project_root is not None:
+        return Path(project_root).resolve()
+    if resolved_config_path.parent.name == "config":
+        return resolved_config_path.parent.parent.resolve()
+    return resolved_config_path.parent.resolve()
 
 
 def load_cluster_config(
     config_path: Path | str | None = None,
     environ: Mapping[str, str] | None = None,
+    project_root: Path | str | None = None,
 ) -> ClusterConfig:
-    """Load and validate cluster topology and runtime timeouts from config/nodes.json."""
+    """Load and strictly validate MiniVoting v1 cluster topology and runtime config."""
     if config_path is None:
         candidates = [
             Path("config/nodes.json"),
             Path(__file__).resolve().parent.parent.parent / "config" / "nodes.json",
         ]
-        resolved_path = next((p for p in candidates if p.is_file()), None)
+        resolved_path = next((p.resolve() for p in candidates if p.is_file()), None)
         if resolved_path is None:
             raise FileNotFoundError("Could not find config/nodes.json")
     else:
-        resolved_path = Path(config_path)
+        resolved_path = Path(config_path).resolve()
         if not resolved_path.is_file():
             raise FileNotFoundError(f"Configuration file not found: {resolved_path}")
+
+    root = _infer_project_root(resolved_path, project_root)
 
     with open(resolved_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    chain_id = data.get("chain_id", "minivoting-dev")
-    leader_id = data.get("leader_id", "node1")
-    quorum = int(data.get("quorum", 3))
-    genesis_status = data.get("genesis_status", "not-generated")
-    raw_nodes = data.get("nodes", [])
+    if not isinstance(data, Mapping):
+        raise ValueError("Configuration root must be a JSON object")
 
-    if len(raw_nodes) != 4:
-        raise ValueError(f"MiniVoting cluster requires exactly 4 nodes, got {len(raw_nodes)}")
+    chain_id = data.get("chain_id")
+    if not isinstance(chain_id, str) or not _CHAIN_ID_RE.fullmatch(chain_id):
+        raise ValueError(f"Invalid chain_id '{chain_id}'; must match [a-z0-9][a-z0-9_-]{{0,63}}")
+
+    leader_id = data.get("leader_id")
+    if not isinstance(leader_id, str) or leader_id != EXPECTED_LEADER_ID:
+        raise ValueError(f"MiniVoting v1 requires fixed leader_id='{EXPECTED_LEADER_ID}'")
+
+    raw_quorum = data.get("quorum")
+    if type(raw_quorum) is not int or raw_quorum != EXPECTED_QUORUM:
+        raise ValueError(
+            f"MiniVoting v1 requires integer quorum = {EXPECTED_QUORUM}, got {raw_quorum!r}"
+        )
+
+    genesis_status = data.get("genesis_status", "not-generated")
+    if not isinstance(genesis_status, str):
+        raise ValueError("genesis_status must be a string")
+
+    raw_nodes = data.get("nodes")
+    if not isinstance(raw_nodes, list) or len(raw_nodes) != len(EXPECTED_NODE_IDS):
+        count = len(raw_nodes) if isinstance(raw_nodes, list) else type(raw_nodes).__name__
+        raise ValueError(f"MiniVoting cluster requires exactly 4 nodes, got {count}")
 
     nodes_dict: dict[str, NodeConfig] = {}
     seen_ports: set[int] = set()
-    seen_data_dirs: set[Path] = set()
-    seen_key_paths: set[Path] = set()
+    seen_data_dirs: set[str] = set()
+    seen_db_paths: set[str] = set()
+    seen_key_paths: set[str] = set()
 
     for item in raw_nodes:
-        nid = str(item["id"])
-        host = str(item["host"])
-        port = int(item["port"])
-        data_dir = Path(item["data_dir"])
-        key_path = Path(item["key_path"])
-        db_path = data_dir / "ledger.sqlite"
+        if not isinstance(item, Mapping):
+            raise ValueError("Each entry in 'nodes' must be a JSON object")
 
+        nid = item.get("id")
+        if not isinstance(nid, str) or nid not in EXPECTED_NODE_IDS:
+            valid_str = ", ".join(EXPECTED_NODE_IDS)
+            raise ValueError(f"Invalid node ID {nid!r}; MiniVoting v1 allows only: {valid_str}")
         if nid in nodes_dict:
             raise ValueError(f"Duplicate node ID detected: {nid}")
-        if port in seen_ports:
-            raise ValueError(f"Port conflict detected: port {port} assigned multiple times")
-        if data_dir in seen_data_dirs:
-            raise ValueError(f"Data directory conflict: {data_dir} assigned to multiple nodes")
-        if key_path in seen_key_paths:
-            raise ValueError(f"Key path conflict: {key_path} assigned to multiple nodes")
 
-        seen_ports.add(port)
-        seen_data_dirs.add(data_dir)
-        seen_key_paths.add(key_path)
+        host = item.get("host")
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError(f"Node '{nid}' must specify a non-empty host string")
+
+        raw_port = item.get("port")
+        if type(raw_port) is not int or not (MIN_TCP_PORT <= raw_port <= MAX_TCP_PORT):
+            raise ValueError(
+                f"Node '{nid}' port must be an integer in [{MIN_TCP_PORT}, {MAX_TCP_PORT}], "
+                f"got {raw_port!r}"
+            )
+        if raw_port in seen_ports:
+            raise ValueError(f"Port conflict detected: port {raw_port} assigned multiple times")
+
+        data_dir = _resolve_node_path(item.get("data_dir"), "data_dir", root)
+        db_path = (data_dir / "ledger.sqlite").resolve()
+        key_path = _resolve_node_path(item.get("key_path"), "key_path", root)
+
+        data_dir_key = _normalize_path_key(data_dir)
+        db_path_key = _normalize_path_key(db_path)
+        key_path_key = _normalize_path_key(key_path)
+
+        if data_dir_key in seen_data_dirs:
+            raise ValueError(f"Data directory conflict: '{data_dir}' assigned to multiple nodes")
+        if db_path_key in seen_db_paths:
+            raise ValueError(f"Database path conflict: '{db_path}' assigned to multiple nodes")
+        if key_path_key in seen_key_paths:
+            raise ValueError(f"Key path conflict: '{key_path}' assigned to multiple nodes")
+
+        seen_ports.add(raw_port)
+        seen_data_dirs.add(data_dir_key)
+        seen_db_paths.add(db_path_key)
+        seen_key_paths.add(key_path_key)
 
         nodes_dict[nid] = NodeConfig(
             id=nid,
-            host=host,
-            port=port,
+            host=host.strip(),
+            port=raw_port,
             data_dir=data_dir,
             key_path=key_path,
             db_path=db_path,
         )
 
-    if leader_id not in nodes_dict:
-        raise ValueError(f"Configured leader_id '{leader_id}' is not among configured nodes")
-
-    if quorum != 3:
-        raise ValueError(f"MiniVoting protocol requires quorum = 3, got {quorum}")
+    missing_ids = sorted(set(EXPECTED_NODE_IDS) - set(nodes_dict.keys()))
+    if missing_ids:
+        missing_str = ", ".join(missing_ids)
+        raise ValueError(f"Missing required MiniVoting v1 validator ID(s): {missing_str}")
 
     runtime = load_runtime_timeouts(data.get("runtime"), environ=environ)
 
     return ClusterConfig(
         chain_id=chain_id,
         leader_id=leader_id,
-        quorum=quorum,
+        quorum=raw_quorum,
         genesis_status=genesis_status,
         nodes=nodes_dict,
         runtime=runtime,
+        project_root=root,
     )
