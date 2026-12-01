@@ -266,6 +266,96 @@ def test_post_rejects_negative_zero_and_float_tokens_before_handler():
     assert res_valid_tx.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
 
 
+def test_huge_integer_strings_return_422_never_500_across_path_query_and_json():
+    """Regression: 5,000-digit ints must return 422 INVALID_REQUEST, never HTTP 500."""
+    c = TestClient(create_app("node1"), raise_server_exceptions=False)
+    headers = {"Content-Type": "application/json"}
+    huge_digits = "9" * 5000
+
+    # 1. Path parameters with 5,000 digits
+    for url in [f"/blocks/{huge_digits}", f"/consensus/{huge_digits}"]:
+        res = c.get(url)
+        assert res.status_code == 422, f"{url} returned {res.status_code}"
+        assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # 2. Query parameters with 5,000 digits
+    for url in [
+        f"/blocks?from_height={huge_digits}",
+        f"/blocks?limit={huge_digits}",
+        f"/consensus/proposal?height={huge_digits}",
+        f"/consensus/status?height={huge_digits}",
+    ]:
+        res = c.get(url)
+        assert res.status_code == 422, f"{url} returned {res.status_code}"
+        assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # 3. Nested 5,000-digit JSON integer in POST /peer/propose (body ~6 KB < 512 KiB limit)
+    raw_prop_huge = json.dumps(_valid_proposal_payload()).replace(
+        '"amount": 20', f'"amount": {huge_digits}'
+    )
+    assert len(raw_prop_huge.encode("utf-8")) < MAX_PROPOSAL_OR_FINALIZED_BODY_BYTES
+    res_prop = c.post("/peer/propose", content=raw_prop_huge.encode("utf-8"), headers=headers)
+    assert res_prop.status_code == 422
+    assert res_prop.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # Negative 5,000-digit integer in nested JSON header
+    raw_prop_neg_huge = json.dumps(_valid_proposal_payload()).replace(
+        '"timestamp_ms": 1763784000000', f'"timestamp_ms": -{huge_digits}'
+    )
+    res_neg = c.post("/peer/propose", content=raw_prop_neg_huge.encode("utf-8"), headers=headers)
+    assert res_neg.status_code == 422
+    assert res_neg.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    # MAX_UINT + 1 in JSON rejected with 422; MAX_UINT accepted to scaffold handler (503)
+    raw_tx_overflow = json.dumps(_valid_tx_payload()).replace(
+        '"amount": 20', f'"amount": {MAX_UINT + 1}'
+    )
+    res_overflow = c.post("/transactions", content=raw_tx_overflow.encode("utf-8"), headers=headers)
+    assert res_overflow.status_code == 422
+    assert res_overflow.json()["detail"]["code"] == "INVALID_REQUEST"
+
+    raw_tx_max = json.dumps(_valid_tx_payload()).replace('"amount": 20', f'"amount": {MAX_UINT}')
+    res_max = c.post("/transactions", content=raw_tx_max.encode("utf-8"), headers=headers)
+    assert res_max.status_code == 503
+    assert res_max.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
+
+
+def test_path_and_query_leading_zeros_and_uint_boundaries():
+    c = TestClient(create_app("node1"), raise_server_exceptions=False)
+
+    # Valid leading zeros & exact boundaries reach scaffold handler (503)
+    for valid_url in [
+        "/blocks/0",
+        "/blocks/00",
+        "/blocks/0001",
+        f"/blocks/{'0' * 5000}1",
+        f"/blocks/00{MAX_UINT}",
+        "/blocks?from_height=00&limit=05",
+        f"/blocks?from_height={'0' * 5000}",
+        f"/blocks?from_height=00{MAX_UINT}&limit=050",
+        "/consensus/0001",
+        f"/consensus/00{MAX_UINT}",
+        "/consensus/proposal?height=0001",
+        "/consensus/status?height=0001",
+    ]:
+        res = c.get(valid_url)
+        assert res.status_code == 503, f"{valid_url} returned {res.status_code}"
+        assert res.json()["detail"]["code"] == "CONSENSUS_NOT_READY"
+
+    # Leading zeros yielding out-of-range values are rejected with 422
+    for invalid_url in [
+        f"/blocks/00{MAX_UINT + 1}",
+        "/consensus/00",
+        "/consensus/proposal?height=00",
+        "/consensus/status?height=00",
+        "/blocks?limit=00",
+        "/blocks?limit=051",
+    ]:
+        res = c.get(invalid_url)
+        assert res.status_code == 422, f"{invalid_url} returned {res.status_code}"
+        assert res.json()["detail"]["code"] == "INVALID_REQUEST"
+
+
 def test_wire_guard_rejects_oversized_payloads_per_route():
     c = TestClient(create_app("node1"))
 

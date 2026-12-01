@@ -51,6 +51,7 @@ from src.network.config import NodeConfig, load_cluster_config
 
 _UNSIGNED_ASCII_DECIMAL_RE = re.compile(r"^[0-9]+$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_MAX_UINT_STR = str(MAX_UINT)
 
 POST_ROUTE_BODY_LIMITS: dict[str, int] = {
     "/transactions": MAX_TX_OR_VOTE_BODY_BYTES,
@@ -124,13 +125,22 @@ def _parse_unsigned_decimal_param(
     minimum: int,
     maximum: int,
 ) -> int:
-    """Validate raw path/query integer using unsigned ASCII decimal digits only."""
+    """Validate raw path/query integer using unsigned ASCII decimal digits only.
+
+    Normalizes leading zeros and compares against str(maximum) before calling
+    int() so arbitrarily long digit strings never hit Python's int conversion
+    digit limit (HTTP 500).
+    """
     if not _UNSIGNED_ASCII_DECIMAL_RE.fullmatch(raw):
         _raise_invalid_request(
             name,
             "Must be an unsigned ASCII decimal integer without sign, decimal point, or whitespace.",
         )
-    value = int(raw)
+    normalized = raw.lstrip("0") or "0"
+    max_str = str(maximum)
+    if len(normalized) > len(max_str) or (len(normalized) == len(max_str) and normalized > max_str):
+        _raise_invalid_request(name, f"Must be between {minimum} and {maximum}.")
+    value = int(normalized)
     if value < minimum or value > maximum:
         _raise_invalid_request(name, f"Must be between {minimum} and {maximum}.")
     return value
@@ -159,9 +169,21 @@ def _reject_float_token(token: str) -> Any:
     raise _InvalidNumberTokenError(f"Non-integer JSON number token not allowed: {token}")
 
 
-def _reject_negative_zero_int(token: str) -> int:
+def _parse_strict_wire_int(token: str) -> int:
+    """Validate JSON integer token bounds before calling int().
+
+    Rejects -0, negative integers, and digit strings exceeding MAX_UINT
+    (16 digits) before Python's int() conversion can trigger a 4300-digit
+    ValueError.
+    """
     if token == "-0":
         raise _InvalidNumberTokenError("Negative zero (-0) token is not allowed.")
+    if token.startswith("-"):
+        raise _InvalidNumberTokenError(f"Integer token out of UInt range [0, {MAX_UINT}].")
+    if len(token) > len(_MAX_UINT_STR) or (
+        len(token) == len(_MAX_UINT_STR) and token > _MAX_UINT_STR
+    ):
+        raise _InvalidNumberTokenError(f"Integer token exceeds MAX_UINT ({MAX_UINT}).")
     return int(token)
 
 
@@ -352,7 +374,7 @@ class MiniVotingWireGuardMiddleware:
                     text,
                     object_pairs_hook=_reject_duplicate_keys,
                     parse_float=_reject_float_token,
-                    parse_int=_reject_negative_zero_int,
+                    parse_int=_parse_strict_wire_int,
                     parse_constant=_reject_non_finite_constant,
                 )
             except _InvalidNumberTokenError as exc:
