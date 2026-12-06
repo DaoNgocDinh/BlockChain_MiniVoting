@@ -260,8 +260,7 @@ class ConsensusEngine:
         self.transport.broadcast_vote(persisted_prepare)
 
         # Flush early PREPARE votes buffered before the proposal arrived.
-        for buffered_vote in self.early_buffer.drain_phase("PREPARE"):
-            self._apply_verified_vote(buffered_vote, peer_id=peer_id)
+        self._flush_early_buffer("PREPARE", expected_height=height, peer_id=peer_id)
 
         return IngressResult(
             outcome="accepted",
@@ -462,10 +461,27 @@ class ConsensusEngine:
         self.transport.broadcast_vote(persisted_commit)
 
         # Only flush early COMMIT buffer AFTER own COMMIT is durably persisted.
-        for buffered_commit in self.early_buffer.drain_phase("COMMIT"):
-            if self.state == ConsensusState.DECIDED or self.commit_votes is None:
+        self._flush_early_buffer("COMMIT", expected_height=self.target_height, peer_id=peer_id)
+
+    def _flush_early_buffer(
+        self, phase: VotePhase, *, expected_height: int, peer_id: str | None = None
+    ) -> None:
+        """Apply buffered votes for `phase`, isolating per-vote errors such as VOTE_CONFLICT."""
+        for buffered_vote in self.early_buffer.drain_phase(phase):
+            if (
+                self.state in (ConsensusState.DECIDED, ConsensusState.SAFETY_HALT)
+                or self.target_height != expected_height
+            ):
                 break
-            self._apply_verified_vote(buffered_commit, peer_id=peer_id)
+            vote_set = self.prepare_votes if phase == "PREPARE" else self.commit_votes
+            if vote_set is None:
+                break
+            try:
+                self._apply_verified_vote(buffered_vote, peer_id=peer_id)
+            except ConsensusError:
+                # Equivocation evidence and vote events are already persisted inside
+                # _apply_verified_vote; continue draining honest buffered votes.
+                continue
 
     def on_finalized(
         self, finalized: Mapping[str, Any], *, peer_id: str | None = None
