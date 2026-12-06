@@ -114,6 +114,7 @@ class ConsensusEngine:
         self.commit_votes: VoteSet | None = None
         self.early_buffer = EarlyVoteBuffer(max_total=self.runtime.max_early_votes)
         self.retry_count = 0
+        self._validated_execution: tuple[str, int, Any] | None = None
         self._event_seq = 0
         self._events: list[VoteEventRecord] = []
 
@@ -129,6 +130,7 @@ class ConsensusEngine:
         self.own_prepare_vote = recovery.own_prepare_vote
         self.prepared_certificate = recovery.prepared_certificate
         self.own_commit_vote = recovery.own_commit_vote
+        self._validated_execution = None
         self.retry_count = 0
         self.early_buffer.clear()
 
@@ -216,7 +218,7 @@ class ConsensusEngine:
         self.state = ConsensusState.VALIDATING_PROPOSAL
         snap = self.storage.load_snapshot()
         try:
-            self.block_validator(checked["block"], snap, self.context)
+            exec_res = self.block_validator(checked["block"], snap, self.context)
         except ConsensusError:
             self.state = prev_state
             raise
@@ -226,6 +228,7 @@ class ConsensusEngine:
             raise ConsensusError(code, str(exc), status_code=422) from exc
 
         if self.private_key_hex is None:
+            self.state = prev_state
             raise ConsensusError("INVALID_REQUEST", "validator private key is not configured")
 
         own_prepare = make_signed_vote(
@@ -237,8 +240,13 @@ class ConsensusEngine:
             private_key_hex=self.private_key_hex,
         )
         # Persist-before-send: commit lock + own PREPARE before voting or broadcasting.
-        persisted_prepare = self.storage.persist_prepare(checked, own_prepare, snap)
+        try:
+            persisted_prepare = self.storage.persist_prepare(checked, own_prepare, snap)
+        except Exception:
+            self.state = prev_state
+            raise
 
+        self._validated_execution = (block_hash, snap.committed_height, exec_res)
         self.locked_block_hash = block_hash
         self.active_proposal = checked
         self.own_prepare_vote = persisted_prepare
@@ -429,10 +437,6 @@ class ConsensusEngine:
             raise ConsensusError("INVALID_REQUEST", "validator private key is not configured")
 
         prepared_cert = self.prepare_votes.build_certificate()
-        self.prepared_certificate = prepared_cert
-        self.state = ConsensusState.PREPARED
-        self.retry_count = 0
-
         block_hash = self.active_proposal["block_hash"]
         own_commit = make_signed_vote(
             context=self.context,
@@ -443,8 +447,12 @@ class ConsensusEngine:
             private_key_hex=self.private_key_hex,
         )
         snap = self.storage.load_snapshot()
+        # Persist-before-send: only transition out of PREPARING/STALLED after DB commit succeeds.
         persisted_commit = self.storage.persist_commit(prepared_cert, own_commit, snap)
 
+        self.prepared_certificate = prepared_cert
+        self.state = ConsensusState.PREPARED
+        self.retry_count = 0
         self.own_commit_vote = persisted_commit
         self.state = ConsensusState.COMMITTING
         assert self.commit_votes is not None
@@ -508,9 +516,12 @@ class ConsensusEngine:
             block_hash=block_hash,
         )
 
-        if height <= self.committed_height:
+        snap = self.storage.load_snapshot()
+        if height <= snap.committed_height:
             existing = self.storage.get_finalized(height)
             if existing is not None and existing["proposal"]["block_hash"] == block_hash:
+                if self.target_height <= snap.committed_height:
+                    self._advance_to_next_height()
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
             self.state = ConsensusState.SAFETY_HALT
             raise ConsensusError(
@@ -519,7 +530,7 @@ class ConsensusEngine:
                 status_code=503,
             )
 
-        if height > self.target_height:
+        if height > snap.target_height:
             return IngressResult(
                 outcome="sync-required",
                 height=height,
@@ -527,7 +538,6 @@ class ConsensusEngine:
                 commit_certificate=cert,
             )
 
-        snap = self.storage.load_snapshot()
         try:
             exec_res = self.block_validator(proposal["block"], snap, self.context)
         except ConsensusError:
@@ -536,22 +546,49 @@ class ConsensusEngine:
             code = getattr(exc, "code", "INVALID_BLOCK")
             raise ConsensusError(code, str(exc), status_code=422) from exc
 
-        return self._finalize_round(proposal, cert, execution_result=exec_res)
+        return self._finalize_round(proposal, cert, base_snap=snap, execution_result=exec_res)
 
     def _finalize_round(
         self,
         proposal: dict[str, Any],
         commit_cert: dict[str, Any],
         *,
+        base_snap: LedgerSnapshotView | None = None,
         execution_result: Any = None,
     ) -> IngressResult:
-        self.state = ConsensusState.DECIDED
-        snap = self.storage.load_snapshot()
+        snap = base_snap if base_snap is not None else self.storage.load_snapshot()
+        block_hash = proposal["block_hash"]
+
+        exec_res = execution_result
+        if exec_res is None:
+            if (
+                self._validated_execution is not None
+                and self._validated_execution[0] == block_hash
+                and self._validated_execution[1] == snap.committed_height
+                and self._validated_execution[2] is not None
+            ):
+                exec_res = self._validated_execution[2]
+            else:
+                try:
+                    exec_res = self.block_validator(proposal["block"], snap, self.context)
+                except ConsensusError:
+                    raise
+                except Exception as exc:
+                    code = getattr(exc, "code", "INVALID_BLOCK")
+                    raise ConsensusError(code, str(exc), status_code=422) from exc
+
         finalized = {"proposal": proposal, "certificate": commit_cert}
-        apply_status = self.storage.apply_committed_block(finalized, snap, execution_result)
+        apply_raw = self.storage.apply_committed_block(finalized, snap, exec_res)
+        apply_status = getattr(apply_raw, "status", apply_raw)
 
         height = proposal["height"]
         if apply_status == "DUPLICATE":
+            latest_snap = self.storage.load_snapshot()
+            if (
+                latest_snap.committed_height >= height
+                and self.target_height <= latest_snap.committed_height
+            ):
+                self._advance_to_next_height()
             return IngressResult(
                 outcome="duplicate",
                 height=height,
@@ -568,13 +605,15 @@ class ConsensusEngine:
                 "CONTEXT_MISMATCH", f"snapshot changed during commit ({apply_status})"
             )
 
+        prepared_cert = self.prepared_certificate
+        self.state = ConsensusState.DECIDED
         self._advance_to_next_height()
         self.transport.broadcast_finalized(finalized)
         return IngressResult(
             outcome="applied",
             height=height,
             status_code=200,
-            prepared_certificate=self.prepared_certificate,
+            prepared_certificate=prepared_cert,
             commit_certificate=commit_cert,
         )
 
@@ -687,6 +726,7 @@ class ConsensusEngine:
         self.prepare_votes = None
         self.commit_votes = None
         self.early_buffer.clear()
+        self._validated_execution = None
         self.retry_count = 0
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
