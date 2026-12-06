@@ -1,4 +1,49 @@
-# Wireframe dashboard · TV4 W1
+# Dashboard MiniVoting · TV4
+
+## W2 · Dashboard và ví demo
+
+[Issue #8](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/8) mở rộng
+[wireframe W1 đã merge](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/29)
+theo [hợp đồng API v1](api-contract.md).
+
+- **Kết nối thật** gửi request qua proxy Vite đến node local được chọn. Màn tổng
+  quan đọc health và status riêng cho cả bốn node. Màn giao dịch đọc trạng thái
+  theo ID, màn tài khoản lấy số dư và nonce đã chốt, explorer đọc trang block và
+  chi tiết block đã chốt. Certificate lấy từ chi tiết block dương. UI gắn node
+  nguồn cho account và block theo request và hiển thị trực tiếp phase của
+  `NodeStatus`, gồm cả khi STALLED ở PREPARE hoặc COMMIT.
+- **Dữ liệu mẫu** dùng adapter riêng và fixture wire công khai. UI luôn gắn nhãn
+  mẫu. Thay kịch bản đặt lại trạng thái mô phỏng. Mô phỏng có tình huống health
+  còn phản hồi khi status trả 503, mất kết nối, chờ hai COMMIT và block đã chốt.
+- **Ví CLI** xuất JSON giao dịch qua `wallet.py sign --output data/tx1.json`.
+  Dán JSON vào màn Giao dịch, chọn node rồi bấm gửi. Frontend kiểm tra cấu trúc
+  và kích thước, chuyển nguyên văn JSON đến `POST /transactions` mỗi lần bấm.
+  Khóa ví ở CLI. Node chịu trách nhiệm xác minh chữ ký. Với HTTP 202, UI báo đã
+  tiếp nhận và cho tra cứu ID. Badge đã chốt đến từ GET lookup đã báo committed
+  có height/hash. Số dư đến từ GET account của node nguồn.
+- Đọc và gửi thực có thể trả `CONSENSUS_NOT_READY` khi backend còn là scaffold.
+  Adapter hiện mã lỗi, không tự tiếp tục gửi lại và không lấy dữ liệu mẫu thay
+  response thật. Vote timeline thật tiếp tục theo issue #12 (W3).
+
+### Kịch bản review W2
+
+1. Chạy `npm ci` rồi `npm run dev` trong frontend. Mở ở chế độ Kết nối thật,
+   đối chiếu lỗi mạng hoặc 503 với API local.
+2. Chọn Dữ liệu mẫu → Chờ proposal → Giao dịch → Điền giao dịch mẫu → Gửi vào
+   mô phỏng. Xác nhận HTTP 202 rồi tra cứu thấy đang chờ. Mở Tài khoản và đối
+   chiếu số dư/nonce không giảm sau submit.
+3. Chọn Block đã chốt. So sánh giao dịch đã chốt với chi tiết height 1 và
+   certificate trong fixture. Height 0 hiển thị genesis.
+4. Xem hai tình huống STALLED ở PREPARE/COMMIT và đối chiếu phase trên thẻ node.
+   Chuyển lại Kết nối thật để kiểm tra toàn bộ dữ liệu mẫu biến mất.
+
+TV3 review máy khách HTTP, DTO và luồng lỗi. TV2 review cách hiển thị phase,
+trạng thái giao dịch và certificate. Cần backend tích hợp để kiểm tra gửi thật
+xuyên suốt và nghiệm thu trên bốn node.
+
+## W1 · Hồ sơ wireframe
+
+Phần dưới ghi lại thiết kế tại thời điểm bàn giao W1.
 
 Phạm vi: [issue #4](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/4).
 Chủ trì @DaoNgocDinh; review API @pvduc05, diễn giải consensus @germnguyen,

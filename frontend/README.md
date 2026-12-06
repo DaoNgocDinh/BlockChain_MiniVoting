@@ -1,4 +1,4 @@
-# Dashboard · TV4 W1
+# Dashboard · TV4 W2
 
 Node.js **24.21.0** (`.nvmrc`), dòng Node 24.x; máy bàn giao dùng npm **12.2.1**.
 `package-lock.json` v3 pin cây phụ thuộc. CI dùng Node từ `.nvmrc` và `npm ci`.
@@ -13,17 +13,19 @@ Mở URL Vite in ra, mặc định http://127.0.0.1:5173. Proxy chuyển `/api/n
 `/api/node4` tới cổng 8001…8004. Dev proxy không phải cấu hình production.
 Nếu dùng nvm, chạy `nvm install 24.21.0` và `nvm use 24.21.0` theo công cụ của bạn.
 
-## Review W1
+## Demo W2
 
-- **Kết nối thật** mặc định: màn mạng đọc GET health/status thật, timeout 3 giây,
-  có node nguồn/thời điểm và nút kiểm tra lại. Chưa polling tự động ở W1.
-  Health không suy ra quorum; status 503 vẫn để health phản hồi độc lập.
-- **Wireframe mẫu**: sáu màn node, giao dịch, tài khoản, block, certificate, timeline;
-  nhãn mẫu luôn hiện. Chọn round/tx status để review bố cục. Không gọi API ở chế độ này.
-- Lỗi API không chuyển sang mẫu. Màn ledger thật chưa tích hợp có empty state rõ.
-  Không nhập/lưu validator key, ký phiếu, gửi transaction hoặc tự commit block.
-- Chi tiết schema, trạng thái và checklist cho TV2/TV3 tại [docs/ui.md](../docs/ui.md).
-  Đây là wireframe W1; dashboard dữ liệu thật và ví thuộc W2/W3.
+- **Kết nối thật** là mặc định. Chọn node cho giao dịch, tài khoản và block.
+  Mạng validator đọc riêng health và status. API scaffold có thể trả 503 dù
+  health báo tiến trình đang phản hồi.
+- **Dữ liệu mẫu** chạy từ fixture công khai. Chọn **Chờ proposal**, mở Giao dịch
+  và điền JSON mẫu để demo HTTP 202. Dùng **Block đã chốt** để xem giao dịch đã
+  chốt, snapshot tài khoản và certificate. Màn mẫu luôn hiển thị nhãn nguồn.
+- **Ví thật** trên nhánh có CLI của TV1 xuất JSON bằng
+  `scripts/wallet.py sign --key-file <wallet-key> --recipient <address> --amount 20 --nonce 1 --output data/tx1.json`.
+  Dán nội dung `data/tx1.json` vào dashboard rồi chọn gửi đến node local.
+  HTTP 202 hiển thị tiếp nhận. Nút tra cứu đọc kết quả riêng từ node.
+- Xem yêu cầu review và các kịch bản tại [docs/ui.md](../docs/ui.md).
 
 ```powershell
 npm run lint
@@ -31,9 +33,9 @@ npm test
 npm run build
 ```
 
-`npm test` dùng Node test runner để kiểm ranh giới adapter: health vẫn hoạt động
-khi status 503, giữ mã lỗi ở envelope hiện tại/đề xuất, sai node/JSON/mạng không tạo
-dữ liệu thật, chặn đường dẫn node tùy ý. Không coi các test này là T27/T28 hoặc test consensus.
+`npm test` kiểm tra lỗi HTTP, JSON ký gửi nguyên văn, receipt 202, dữ liệu
+đã chốt và nguồn mô phỏng. Các test này chạy phía frontend. Kiểm thử T27/T28
+cần backend tích hợp và bốn node thật.
 
 Khi đổi dependency, dùng `npm install` có chủ đích, commit cả package/lockfile,
 rồi kiểm lại `npm ci`, lint/test/build. Không dùng `npm install` thay `npm ci` trong CI.
