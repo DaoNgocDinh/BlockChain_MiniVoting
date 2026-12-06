@@ -59,11 +59,15 @@ class NodeSimulationTransport:
         self.node_id = node_id
         self.cluster = cluster
 
-    def broadcast_proposal(self, proposal: dict[str, Any]) -> None:
+    def broadcast_proposal(self, proposal: dict[str, Any], *, is_retry: bool = False) -> None:
+        if is_retry:
+            self.cluster.retry_sent_count["PROPOSE"] += 1
         self.cluster.enqueue_broadcast("PROPOSE", self.node_id, proposal)
 
-    def broadcast_vote(self, vote: dict[str, Any]) -> None:
+    def broadcast_vote(self, vote: dict[str, Any], *, is_retry: bool = False) -> None:
         kind: MessageKind = "PREPARE" if vote["phase"] == "PREPARE" else "COMMIT"
+        if is_retry:
+            self.cluster.retry_sent_count[kind] += 1
         self.cluster.enqueue_broadcast(kind, self.node_id, vote)
 
     def broadcast_finalized(self, finalized: dict[str, Any]) -> None:
@@ -119,6 +123,7 @@ class SimulationCluster:
                 transport=transport,
                 clock=self.clock,
                 runtime=self.runtime,
+                probe_jitter_fn=lambda j: self.rng.uniform(-j, j),
             )
             self.storages[nid] = storage
             self.transports[nid] = transport
@@ -137,6 +142,11 @@ class SimulationCluster:
             "FINALIZED": 0,
             "REQ_PROPOSAL": 0,
             "TIMER": 0,
+        }
+        self.retry_sent_count: dict[MessageKind, int] = {
+            "PROPOSE": 0,
+            "PREPARE": 0,
+            "COMMIT": 0,
         }
         self.rejected_errors: list[tuple[str, str, str]] = []
 

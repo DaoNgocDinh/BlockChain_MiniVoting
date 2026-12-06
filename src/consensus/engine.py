@@ -7,7 +7,8 @@ buffering, order-independent equivocation evidence collection, and timer-driven 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import random
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from src.consensus._wire import (
@@ -89,6 +90,7 @@ class ConsensusEngine:
         clock: ClockPort,
         block_validator: BlockValidatorPort | None = None,
         runtime: ConsensusRuntimeConfig | None = None,
+        probe_jitter_fn: Callable[[float], float] | None = None,
     ) -> None:
         if node_id not in context.validators:
             raise ConsensusError("UNAUTHORIZED_VALIDATOR", f"unknown local node_id {node_id!r}")
@@ -100,6 +102,7 @@ class ConsensusEngine:
         self.clock = clock
         self.block_validator = block_validator or _default_block_validator
         self.runtime = runtime or ConsensusRuntimeConfig()
+        self._probe_jitter_fn = probe_jitter_fn or (lambda jitter: random.uniform(-jitter, jitter))
 
         self.state = ConsensusState.INITIALIZING
         self.committed_height = 0
@@ -145,7 +148,7 @@ class ConsensusEngine:
                     self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
                 self.commit_votes.add_vote(self.own_commit_vote, verify=False)
                 self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
-                self.transport.broadcast_vote(self.own_commit_vote)
+                self.transport.broadcast_vote(self.own_commit_vote, is_retry=True)
                 return
             if self.own_prepare_vote is not None:
                 self.active_proposal = pending
@@ -154,7 +157,7 @@ class ConsensusEngine:
                 self.state = ConsensusState.PREPARING
                 self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
                 self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
-                self.transport.broadcast_vote(self.own_prepare_vote)
+                self.transport.broadcast_vote(self.own_prepare_vote, is_retry=True)
                 return
 
             # Proposal was persisted (e.g. leader crashed after persist_leader_proposal
@@ -162,7 +165,7 @@ class ConsensusEngine:
             # and persists lock + own PREPARE.
             self.state = ConsensusState.WAIT_PROPOSAL
             if self.node_id == self.context.leader_id:
-                self.transport.broadcast_proposal(pending)
+                self.transport.broadcast_proposal(pending, is_retry=True)
             self.on_proposal(pending, peer_id=self.context.leader_id)
             return
 
@@ -658,11 +661,11 @@ class ConsensusEngine:
                 self.retry_count += 1
                 own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
                 if own_prepare is not None:
-                    self.transport.broadcast_vote(own_prepare)
+                    self.transport.broadcast_vote(own_prepare, is_retry=True)
                 self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
             else:
                 self.state = ConsensusState.STALLED
-                self._schedule_timer("STALLED_PROBE", self.runtime.stalled_probe_interval_s)
+                self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
             return
 
         if token.kind == "COMMIT":
@@ -672,24 +675,24 @@ class ConsensusEngine:
                 self.retry_count += 1
                 own_commit = self.storage.get_own_signed_vote(self.target_height, "COMMIT")
                 if own_commit is not None:
-                    self.transport.broadcast_vote(own_commit)
+                    self.transport.broadcast_vote(own_commit, is_retry=True)
                 self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
             else:
                 self.state = ConsensusState.STALLED
-                self._schedule_timer("STALLED_PROBE", self.runtime.stalled_probe_interval_s)
+                self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
             return
 
         if token.kind == "STALLED_PROBE" and self.state == ConsensusState.STALLED:
             # Dual-vote retransmission: emit both saved PREPARE and COMMIT so lagging peers recover.
             own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
             if own_prepare is not None:
-                self.transport.broadcast_vote(own_prepare)
+                self.transport.broadcast_vote(own_prepare, is_retry=True)
             own_commit = self.storage.get_own_signed_vote(self.target_height, "COMMIT")
             if own_commit is not None:
-                self.transport.broadcast_vote(own_commit)
+                self.transport.broadcast_vote(own_commit, is_retry=True)
             if self.active_proposal is None:
                 self.transport.request_proposal(self.target_height)
-            self._schedule_timer("STALLED_PROBE", self.runtime.stalled_probe_interval_s)
+            self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
 
     def get_phase(self) -> Phase | None:
         if self.state in (
@@ -744,6 +747,11 @@ class ConsensusEngine:
         self.retry_count = 0
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
+
+    def _next_stalled_probe_delay_s(self) -> float:
+        jitter = self.runtime.stalled_probe_jitter_s
+        offset = self._probe_jitter_fn(jitter) if jitter > 0 else 0.0
+        return max(0.001, self.runtime.stalled_probe_interval_s + offset)
 
     def _schedule_timer(self, kind: str, delay_s: float) -> None:
         token = TimerToken(
