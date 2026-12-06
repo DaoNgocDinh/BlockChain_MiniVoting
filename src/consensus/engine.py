@@ -126,7 +126,7 @@ class ConsensusEngine:
         self.target_height = snap.target_height
         self.tip_hash = snap.tip_hash
         self.locked_block_hash = recovery.locked_block_hash
-        self.active_proposal = recovery.pending_proposal
+        self.active_proposal = None
         self.own_prepare_vote = recovery.own_prepare_vote
         self.prepared_certificate = recovery.prepared_certificate
         self.own_commit_vote = recovery.own_commit_vote
@@ -134,10 +134,12 @@ class ConsensusEngine:
         self.retry_count = 0
         self.early_buffer.clear()
 
-        if self.active_proposal is not None:
-            block_hash = self.active_proposal["block_hash"]
-            self._init_vote_sets(block_hash)
-            if self.own_commit_vote is not None and self.commit_votes is not None:
+        pending = recovery.pending_proposal
+        if pending is not None:
+            if self.own_commit_vote is not None:
+                self.active_proposal = pending
+                self._init_vote_sets(pending["block_hash"])
+                assert self.commit_votes is not None
                 self.state = ConsensusState.COMMITTING
                 if self.own_prepare_vote is not None and self.prepare_votes is not None:
                     self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
@@ -145,12 +147,24 @@ class ConsensusEngine:
                 self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
                 self.transport.broadcast_vote(self.own_commit_vote)
                 return
-            if self.own_prepare_vote is not None and self.prepare_votes is not None:
+            if self.own_prepare_vote is not None:
+                self.active_proposal = pending
+                self._init_vote_sets(pending["block_hash"])
+                assert self.prepare_votes is not None
                 self.state = ConsensusState.PREPARING
                 self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
                 self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
                 self.transport.broadcast_vote(self.own_prepare_vote)
                 return
+
+            # Proposal was persisted (e.g. leader crashed after persist_leader_proposal
+            # before persist_prepare): keep active_proposal=None so on_proposal validates
+            # and persists lock + own PREPARE.
+            self.state = ConsensusState.WAIT_PROPOSAL
+            if self.node_id == self.context.leader_id:
+                self.transport.broadcast_proposal(pending)
+            self.on_proposal(pending, peer_id=self.context.leader_id)
+            return
 
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)

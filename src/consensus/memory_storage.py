@@ -48,9 +48,10 @@ class InMemoryConsensusStorage:
 
     def load_recovery_state(self) -> ConsensusRecoveryState:
         target = self.snapshot.target_height
+        pending = self.pending_proposals.get(target) or self.leader_proposals.get(target)
         return ConsensusRecoveryState(
             snapshot=self.snapshot,
-            pending_proposal=copy.deepcopy(self.pending_proposals.get(target)),
+            pending_proposal=copy.deepcopy(pending),
             locked_block_hash=self.locks.get(target),
             own_prepare_vote=copy.deepcopy(self.own_votes.get((target, "PREPARE"))),
             prepared_certificate=copy.deepcopy(self.prepared_certs.get(target)),
@@ -208,6 +209,7 @@ class InMemoryConsensusStorage:
         self.finalized_blocks[height] = copy.deepcopy(dict(finalized))
         self.locks.pop(height, None)
         self.pending_proposals.pop(height, None)
+        self.leader_proposals.pop(height, None)
         self.snapshot = LedgerSnapshotView(
             committed_height=height,
             tip_hash=block_hash,
