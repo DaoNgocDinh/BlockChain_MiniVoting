@@ -67,7 +67,7 @@ Giao thức này quy định cơ chế đồng thuận đạt sự nhất quán 
 2. **Bất biến 2 (Bảo vệ tính toàn vẹn của chuỗi - Fork-Free):**
    Nhờ Bất biến 1 và tính chất giao Quorum, không thể tồn tại hai khối khác nhau $B \ne B'$ cùng đạt đủ $q=3$ chữ ký COMMIT tại cùng một `target_height`. Chuỗi sổ cái là duy nhất và tuyến tính.
 3. **Bất biến 3 (Không đảo ngược trạng thái - Finality Immutability):**
-   Khi một khối đã đạt `CommitCertificate` hợp lệ (gồm đủ 3 chữ ký COMMIT hợp lệ khớp Context), khối đó được coi là chốt vĩnh viễn (*Finalized*), không bao giờ bị hoàn tác (reorg) hay thay thế.
+   Khi một khối đã đạt `CommitCertificate` hợp lệ (có ít nhất 3 validator khác nhau trong Genesis registry và mọi chữ ký có mặt trong certificate đều hợp lệ khớp Context), khối đó được coi là chốt vĩnh viễn (*Finalized*), không bao giờ bị hoàn tác (reorg) hay thay thế.
 
 ---
 
@@ -98,7 +98,7 @@ Mọi validator (kể cả Leader `node1`) đều phải tham gia quy trình b�
   - Leader nhận giao dịch hợp lệ từ client/mempool.
   - Vòng trước đó tại `committed_height` đã hoàn tất (hoặc bắt đầu từ Genesis ở `committed_height = 0`, `target_height = 1`).
 - **Quy trình xử lý tại Leader:**
-  1. Chọn danh sách giao dịch từ mempool.
+  1. Chọn danh sách giao dịch hợp lệ từ mempool (tối thiểu 1 giao dịch và tối đa `max_transactions_per_block = 128` giao dịch theo [wire-models.md](wire-models.md)).
   2. Thực thi thử tuần tự các giao dịch trên bản sao trạng thái tài khoản để tính `state_hash` và `tx_list_hash`.
   3. Đóng gói Header: `height = target_height`, `prev_hash = tip_hash`, `timestamp_ms`, `proposer_id = 'node1'`, `state_hash`, `tx_list_hash`.
   4. Tính `block_hash = SHA256(canonical_bytes(Header))`.
@@ -170,31 +170,45 @@ Tất cả các thông điệp đồng thuận phải tuân theo cấu trúc Pyd
 ```
 
 ### 5.2 Cấu trúc Thông điệp Đề xuất (Proposal Message)
-`Proposal` mở rộng từ `SignedContext` (với `phase = 'PROPOSE'`), bổ sung chữ ký của leader và khối đính kèm ở cùng cấp JSON:
+`Proposal` mở rộng từ `SignedContext` (với `phase = 'PROPOSE'`), bổ sung chữ ký của leader và khối đính kèm ở cùng cấp JSON. Một block hợp lệ bắt buộc phải có từ `1` đến `max_transactions_per_block` giao dịch hợp lệ (không dùng `"transactions": []`).
+
+Ví dụ chuẩn dưới đây trích trực tiếp từ `finalized_block.proposal` trong [docs/fixtures/wire-v1.json](fixtures/wire-v1.json):
 
 ```json
 {
   "protocol_version": 1,
-  "chain_id": "minivoting-testnet-1",
+  "chain_id": "minivoting-wire-test-1",
   "height": 1,
   "view": 0,
+  "block_hash": "4aa8473993e2afb11de15672b86762497cb304b49a07a691c9abfbfc69eed930",
   "phase": "PROPOSE",
-  "block_hash": "a5c7f8...64_hex_chars...",
   "sender_id": "node1",
-  "signature": "3b8e21...128_hex_chars...",
+  "signature": "1bfc35796b206783fb5ce7a7e1fb466f460053ffed12de6fb6df848e6dbda0533bcf60de70ff94649d4ebce0f26c41524d203d042a3f478a633af26b4b20b107",
   "block": {
     "header": {
       "protocol_version": 1,
-      "chain_id": "minivoting-testnet-1",
+      "chain_id": "minivoting-wire-test-1",
       "height": 1,
-      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "prev_hash": "73f1c1865cb6265dceb6bf701eb7b160cbad18c352ecc4cc650752582c24d376",
       "proposer_id": "node1",
-      "timestamp_ms": 1732316400000,
-      "tx_list_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "state_hash": "4a5e1e...64_hex_chars..."
+      "timestamp_ms": 1763784000000,
+      "tx_list_hash": "a741b0e6987d821e3ea8c167b2c0c5796a9c87506bc928df19044fdbc852a770",
+      "state_hash": "c35396645ebb9c37f809736d5c927efd376dff3c68870164477de66c462042a5"
     },
-    "transactions": [],
-    "block_hash": "a5c7f8...64_hex_chars..."
+    "transactions": [
+      {
+        "protocol_version": 1,
+        "chain_id": "minivoting-wire-test-1",
+        "sender_public_key": "66c85538da226db0c531d36f75109bdf91a86802a0c4ec7d6b26dd1491fd5d21",
+        "sender": "067bd8fae4ca0c3d10cc3502783ac051adb7e9f53ef17b4da7acd2430605c7d0",
+        "recipient": "202a38ef89aef92d549d836af42d331a53ace4b2ae1b53a98cc44c18757f7151",
+        "amount": 20,
+        "nonce": 1,
+        "tx_id": "3fe169de04efd7a429160d5609310850c2e650855056b51ed1e406424af529f3",
+        "signature": "de468e3b21d1d22f3b75873688388e8af11fb83cef62605d3be0086d151d752df52f597cad2dfca025b0bb6bda39a537cf04c82fbe526e2785d18ae1d3eced06"
+      }
+    ],
+    "block_hash": "4aa8473993e2afb11de15672b86762497cb304b49a07a691c9abfbfc69eed930"
   }
 }
 ```
@@ -242,10 +256,13 @@ Tất cả các thông điệp đồng thuận phải tuân theo cấu trúc Pyd
 ```
 
 *Quy tắc xác minh Certificate:*
-- Với mỗi mục `(sender_id, signature)` trong `signatures`:
-  1. Dựng lại `SignedContext` từ các trường của certificate, gán `sender_id` là khóa trong map, `phase = 'PREPARE'` (đối với PreparedCertificate) hoặc `phase = 'COMMIT'` (đối với CommitCertificate).
-  2. Tính `signing_bytes` theo đúng miền ký tương ứng và xác thực bằng public key của `sender_id` từ Genesis registry.
-  3. Certificate hợp lệ khi và chỉ khi có $\ge 3$ chữ ký hợp lệ từ các validator khác nhau được ủy quyền.
+- Kiểm tra các trường ngữ cảnh chung (`protocol_version`, `chain_id`, `height`, `view = 0`, `block_hash`) khớp Genesis và khối/vòng đang xét.
+- Certificate bắt buộc phải có chữ ký từ **ít nhất 3 validator khác nhau nằm trong Genesis registry** (tức 3 hoặc 4 `sender_id` phân biệt trong `signatures`, không đếm theo chuỗi chữ ký hay số lần gửi).
+- Duyệt và xác minh **mọi mục `(sender_id, signature)` có mặt trong `signatures`** (không dừng sớm khi mới kiểm tra được 3 chữ ký):
+  1. Kiểm tra `sender_id` thuộc danh sách validator trong Genesis registry (nếu có khóa lạ ngoài registry $\rightarrow$ loại bỏ toàn bộ certificate).
+  2. Dựng lại `SignedContext` từ các trường của certificate, gán `sender_id` là khóa trong map, `phase = 'PREPARE'` (đối với `PreparedCertificate`) hoặc `phase = 'COMMIT'` (đối với `CommitCertificate`).
+  3. Tính `signing_bytes` theo đúng miền ký tương ứng và xác thực `signature` bằng public key của `sender_id` từ Genesis registry.
+- **Bác bỏ toàn phần khi có chữ ký lỗi:** Certificate chỉ hợp lệ khi vừa có **ít nhất 3 validator khác nhau trong registry** vừa có **mọi chữ ký có mặt đều phải hợp lệ**. Nếu có 3 chữ ký đúng và chữ ký thứ tư sai (hoặc thuộc validator ngoài registry) thì **loại cả certificate**.
 
 ---
 
@@ -307,8 +324,8 @@ Quy trình phục hồi từ `STALLED` phải tuân thủ tuần tự theo đún
 2. **Nếu đang kẹt ở pha COMMIT:**
    - Khi nhận đủ $\ge 3$ phiếu `COMMIT` hợp lệ (hoặc nhận được `CommitCertificate` hợp lệ từ peer) $\Rightarrow$ Node chuyển sang **`DECIDED`** và thực hiện commit nguyên tử vào SQLite.
 3. **Đường dẫn nhanh qua Finalized Block (`POST /peer/finalized`):**
-   - Nếu node (ở bất kỳ trạng thái `WAIT_PROPOSAL`, `PREPARING`, `COMMITTING`, `STALLED`) nhận được `FinalizedBlock` (gồm `Proposal` + `CommitCertificate` hợp lệ từ $\ge 3$ validator khác) tại `target_height`:
-   - Node xác minh Proposal signature, xác thực từng chữ ký trong CommitCertificate, và tự thực thi lại block trên snapshot. Nếu hợp lệ, node được phép **chuyển thẳng sang `DECIDED` và commit nguyên tử vào SQLite** mà không bắt buộc bản thân phải sở hữu `PreparedCertificate` cục bộ trước đó (rất hữu ích cho follower bị chậm nhịp hoặc vừa phục hồi sau crash).
+   - Nếu node (ở bất kỳ trạng thái `WAIT_PROPOSAL`, `PREPARING`, `COMMITTING`, `STALLED`) nhận được `FinalizedBlock` (gồm `Proposal` + `CommitCertificate` hợp lệ) tại `target_height`:
+   - Node xác minh Proposal signature, kiểm tra `CommitCertificate` theo đúng quy tắc ở mục 5.4 (cần ít nhất 3 validator khác nhau trong registry và mọi chữ ký có mặt đều phải hợp lệ; có 3 chữ ký đúng và chữ ký thứ tư sai thì loại cả certificate), và tự thực thi lại block trên snapshot. Nếu hợp lệ, node được phép **chuyển thẳng sang `DECIDED` và commit nguyên tử vào SQLite** mà không bắt buộc bản thân phải sở hữu `PreparedCertificate` cục bộ trước đó (rất hữu ích cho follower bị chậm nhịp hoặc vừa phục hồi sau crash).
 4. **Nếu phát hiện peer đã đi trước:**
    - Nếu `peer_committed_height > local_committed_height` $\Rightarrow$ Node chuyển sang **`SYNCING`**.
 
@@ -334,7 +351,7 @@ Quy trình phục hồi từ `STALLED` phải tuân thủ tuần tự theo đún
    - **Trường hợp B (Gian lận Byzantine - Equivocation):**
      Nếu $V.\text{block\_hash} \ne V_{\text{old}}.\text{block\_hash}$:
      - **Lưu toàn bộ cặp phiếu làm bằng chứng:** Ghi nhận `equivocation_evidence[sender_id] = (V_{\text{old}}, V)`.
-     - **Gọi Storage Interface (TV3):** Chuyển giao cặp bằng chứng xuống bảng SQLite `consensus_equivocations(height, phase, sender_id, vote_a_json, vote_b_json, detected_at)`.
+     - **Gọi Storage Interface (TV3):** Gọi `save_equivocation_evidence(vote_a, vote_b)` để chuyển giao cặp bằng chứng xuống bảng SQLite `consensus_equivocations(height, phase, sender_id, vote_a_json, vote_b_json, detected_at)`.
      - **Xử lý Quorum:** Loại bỏ hoàn toàn `sender_id` khỏi `quorum_votes` (nếu trước đó đã thêm vào).
      - Ghi log cảnh báo mức CRITICAL: *Phát hiện Byzantine Equivocation từ validator `sender_id`*.
 - **Tính độc lập thứ tự:** Dù validator gửi $A$ trước $B$ sau, hay $B$ trước $A$ sau, hệ thống đều bắt được hành vi double-signing ngay khi phiếu thứ hai tới và lưu trữ đủ cả 2 chữ ký đối lập làm bằng chứng.

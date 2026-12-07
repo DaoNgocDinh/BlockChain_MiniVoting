@@ -89,7 +89,7 @@ Tại một vòng đồng thuận cho `target_height`, CSM của một Validator
 | **`STALLED`** | `EVT_PREPARE_QUORUM` | Đang kẹt ở PREPARE, nhận đủ 3 phiếu PREPARE hợp lệ | Gom `PreparedCertificate`; Hủy timer probe; **Chuyển sang `PREPARED`** để ký, lưu và phát COMMIT | **`PREPARED`** |
 | **`STALLED`** | `EVT_COMMIT_QUORUM` hoặc `EVT_RCV_COMMIT_CERT` | Đang kẹt ở COMMIT, nhận đủ 3 COMMIT hoặc nhận Certificate từ peer | Gom/xác thực `CommitCertificate`; Hủy timer probe; **Chuyển sang `DECIDED`** | **`DECIDED`** |
 | **`STALLED`** | `EVT_SLOW_PROBE_TIMER` | Hết 10s thăm dò, mạng chưa tiến triển | **Phát lại kép (Dual-vote):** Broadcast lại own PREPARE và own COMMIT nếu đã lưu cả hai (để cứu peer kẹt pha trước theo `module-interfaces.md §4`); Hoặc gửi `GET /consensus/status` tới peers; Reset probe timer | `STALLED` |
-| *Trạng thái chưa chốt* (`WAIT_PROPOSAL`, `PREPARING`, `COMMITTING`, `STALLED`) | `EVT_RCV_FINALIZED_BLOCK` | `finalized.height == target_height`, proposal và CommitCertificate hợp lệ | **Fast-path:** Xác thực proposal và chữ ký $\ge 3$ validator trong certificate, thực thi block kiểm tra `state_hash`. Commit SQLite nguyên tử không cần trải qua vote cục bộ | `DECIDED` |
+| *Trạng thái chưa chốt* (`WAIT_PROPOSAL`, `PREPARING`, `COMMITTING`, `STALLED`) | `EVT_RCV_FINALIZED_BLOCK` | `finalized.height == target_height`, proposal và CommitCertificate hợp lệ | **Fast-path:** Xác thực proposal và kiểm tra certificate (cần ít nhất 3 validator khác nhau trong registry và mọi chữ ký có mặt đều phải hợp lệ; có 3 chữ ký đúng và chữ ký thứ tư sai thì loại cả certificate), thực thi block kiểm tra `state_hash`. Commit SQLite nguyên tử không cần trải qua vote cục bộ | `DECIDED` |
 | `DECIDED` | Hoàn tất commit | Transaction SQLite thành công | 1. Ghi Block + Certificate vào SQLite<br>2. Cập nhật State accounts<br>3. Dọn Mempool<br>4. Xóa Lock của `target_height`<br>5. Cập nhật `committed_height = target_height`<br>6. Đặt `target_height = committed_height + 1`<br>7. Reset VoteSets và buffer | `WAIT_PROPOSAL` |
 | *Bất kỳ trạng thái*| `EVT_PEER_AHEAD` | `peer_committed_height > local_committed_height` | Lưu trạng thái hiện tại, chuyển sang chế độ kéo dữ liệu khối và certificate thiếu | `SYNCING` |
 | `SYNCING` | Hoàn tất đồng bộ | Đã tải và verify đủ chuỗi đến đỉnh mới | Cập nhật `committed_height = tip_height`; `target_height = committed_height + 1`; Trở lại chờ proposal | `WAIT_PROPOSAL` |
@@ -220,14 +220,9 @@ def add_vote(self, vote: Vote, crypto_verifier, storage_repo=None) -> bool:
             )
             
             # Lưu bền vững bằng chứng vào SQLite thông qua storage interface (TV3)
+            # Đúng chữ ký interface đã thống nhất trong docs/module-interfaces.md: save_equivocation_evidence(vote_a, vote_b)
             if storage_repo:
-                storage_repo.save_equivocation_evidence(
-                    height=self.target_height,
-                    phase=self.target_phase,
-                    sender_id=vote.sender_id,
-                    vote_a=existing_vote,
-                    vote_b=vote
-                )
+                storage_repo.save_equivocation_evidence(vote_a=existing_vote, vote_b=vote)
             
             # Loại bỏ validator gian lận khỏi Quorum (nếu phiếu trước đã lỡ đưa vào)
             self.quorum_votes.pop(vote.sender_id, None)
