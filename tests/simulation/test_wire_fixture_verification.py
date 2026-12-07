@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 from pathlib import Path
 
@@ -10,12 +11,18 @@ import pytest
 
 from src.consensus import (
     ConsensusChainContext,
+    ConsensusEngine,
     ConsensusError,
+    ConsensusRuntimeConfig,
+    InMemoryConsensusStorage,
     build_certificate,
+    validate_structural_block,
     verify_certificate,
     verify_proposal,
     verify_vote,
 )
+from src.consensus.types import TimerToken
+from tests.simulation.transport import SimulationClock
 
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "docs" / "fixtures" / "wire-v1.json"
 
@@ -159,3 +166,59 @@ def test_proposal_tampered_attachment_fails_hash_check(
     with pytest.raises(ConsensusError) as exc_info:
         verify_proposal(tampered, wire_context)
     assert exc_info.value.code == "INVALID_BLOCK"
+
+
+def test_wire_v1_valid_transaction_and_accounts_commit_through_consensus_engine(
+    wire_fixture: dict, wire_context: ConsensusChainContext
+) -> None:
+    """Verify ConsensusEngine handles real wire-v1 genesis accounts and signed tx block."""
+
+    class NullTransport:
+        def broadcast_proposal(self, proposal, *, is_retry: bool = False) -> None:
+            pass
+
+        def broadcast_vote(self, vote, *, is_retry: bool = False) -> None:
+            pass
+
+        def broadcast_finalized(self, finalized) -> None:
+            pass
+
+        def request_proposal(self, height: int) -> None:
+            pass
+
+        def schedule_timer(self, delay_s: float, token: TimerToken) -> None:
+            pass
+
+    storage = InMemoryConsensusStorage(wire_context)
+    initial_snap = storage.load_snapshot()
+    assert [dict(a) for a in initial_snap.accounts] == wire_fixture["genesis_record"]["genesis"][
+        "accounts"
+    ]
+
+    if importlib.util.find_spec("src.core.execution") is not None:
+        from src.core.execution import validate_block as core_validate_block
+
+        validator = core_validate_block
+    else:
+        validator = validate_structural_block
+
+    eng = ConsensusEngine(
+        node_id="node1",
+        private_key_hex=None,
+        context=wire_context,
+        storage=storage,
+        transport=NullTransport(),
+        clock=SimulationClock(),
+        block_validator=validator,
+        runtime=ConsensusRuntimeConfig(),
+    )
+    eng.start()
+
+    finalized = wire_fixture["finalized_block"]
+    res = eng.on_finalized(finalized, peer_id="node2")
+    assert res.outcome == "applied"
+    assert eng.committed_height == 1
+    assert eng.tip_hash == finalized["proposal"]["block_hash"]
+    assert (
+        storage.load_snapshot().state_hash == finalized["proposal"]["block"]["header"]["state_hash"]
+    )

@@ -771,3 +771,202 @@ def test_leader_crash_after_persist_leader_proposal_recovers_and_commits() -> No
     for nid in ("node1", "node2", "node3", "node4"):
         assert cluster.engines[nid].committed_height == 1
         assert cluster.engines[nid].tip_hash == block["block_hash"]
+
+
+def test_three_validators_recover_from_storage_busy_and_stale_snapshot_via_duplicate_votes() -> (
+    None
+):
+    """Strictly 3 validators: duplicate vote retries recover from transient storage errors."""
+    from src.consensus.engine import ConsensusEngine, validate_structural_block
+    from src.consensus.memory_storage import InMemoryConsensusStorage
+
+    class TransientStorage(InMemoryConsensusStorage):
+        def __init__(self, context):
+            super().__init__(context)
+            self.fail_commit_once = True
+            self.stale_apply_once = True
+
+        def persist_commit(self, prepared, own_vote, base):
+            if self.fail_commit_once:
+                self.fail_commit_once = False
+                raise ConsensusError("STORAGE_BUSY", "db locked", status_code=503)
+            return super().persist_commit(prepared, own_vote, base)
+
+        def apply_committed_block(self, finalized, base, execution_result=None):
+            if self.stale_apply_once:
+                self.stale_apply_once = False
+                return "STALE_SNAPSHOT"
+            return super().apply_committed_block(finalized, base, execution_result)
+
+    cluster = SimulationCluster(seed=15)
+    storage = TransientStorage(cluster.context)
+    eng = ConsensusEngine(
+        node_id="node2",
+        private_key_hex=cluster.private_keys["node2"],
+        context=cluster.context,
+        storage=storage,
+        transport=cluster.transports["node2"],
+        clock=cluster.clock,
+        block_validator=validate_structural_block,
+    )
+    eng.start()
+
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+    )
+    proposal = make_signed_proposal(
+        context=cluster.context, block=block, private_key_hex=cluster.private_keys["node1"]
+    )
+    eng.on_proposal(proposal, peer_id="node1")
+
+    prep1 = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="PREPARE",
+        block_hash=block["block_hash"],
+        sender_id="node1",
+        private_key_hex=cluster.private_keys["node1"],
+    )
+    prep3 = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="PREPARE",
+        block_hash=block["block_hash"],
+        sender_id="node3",
+        private_key_hex=cluster.private_keys["node3"],
+    )
+    eng.on_vote(prep1, expected_phase="PREPARE", peer_id="node1")
+
+    # 3rd PREPARE hits STORAGE_BUSY during persist_commit; node4 never votes.
+    with pytest.raises(ConsensusError) as exc:
+        eng.on_vote(prep3, expected_phase="PREPARE", peer_id="node3")
+    assert exc.value.code == "STORAGE_BUSY"
+    assert eng.state == ConsensusState.PREPARING
+    assert eng.own_commit_vote is None
+
+    # node3 re-sends the SAME PREPARE vote (duplicate): engine must retry persist_commit!
+    retry_prep_res = eng.on_vote(prep3, expected_phase="PREPARE", peer_id="node3")
+    assert retry_prep_res.outcome == "duplicate"
+    assert eng.state == ConsensusState.COMMITTING
+    assert eng.own_commit_vote is not None
+
+    commit1 = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="COMMIT",
+        block_hash=block["block_hash"],
+        sender_id="node1",
+        private_key_hex=cluster.private_keys["node1"],
+    )
+    commit3 = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="COMMIT",
+        block_hash=block["block_hash"],
+        sender_id="node3",
+        private_key_hex=cluster.private_keys["node3"],
+    )
+    eng.on_vote(commit1, expected_phase="COMMIT", peer_id="node1")
+
+    # 3rd COMMIT hits STALE_SNAPSHOT during apply_committed_block; node4 never votes.
+    with pytest.raises(ConsensusError) as exc:
+        eng.on_vote(commit3, expected_phase="COMMIT", peer_id="node3")
+    assert exc.value.code == "CONTEXT_MISMATCH"
+    assert eng.state == ConsensusState.COMMITTING
+    assert eng.committed_height == 0
+
+    # node3 re-sends the SAME COMMIT vote (duplicate): engine must retry apply and finalize!
+    retry_commit_res = eng.on_vote(commit3, expected_phase="COMMIT", peer_id="node3")
+    assert retry_commit_res.outcome == "applied"
+    assert eng.committed_height == 1
+    assert eng.tip_hash == block["block_hash"]
+    assert eng.state == ConsensusState.WAIT_PROPOSAL
+
+
+def test_three_validators_recover_from_transient_storage_failure_via_timer() -> None:
+    """Strictly 3 validators (node4 absent): local timer tick retries pending quorum persistence."""
+    from src.consensus.engine import ConsensusEngine, validate_structural_block
+    from src.consensus.memory_storage import InMemoryConsensusStorage
+    from src.consensus.types import TimerToken
+
+    class TransientStorage(InMemoryConsensusStorage):
+        def __init__(self, context):
+            super().__init__(context)
+            self.fail_commit_once = True
+            self.stale_apply_once = True
+
+        def persist_commit(self, prepared, own_vote, base):
+            if self.fail_commit_once:
+                self.fail_commit_once = False
+                raise ConsensusError("STORAGE_BUSY", "db locked", status_code=503)
+            return super().persist_commit(prepared, own_vote, base)
+
+        def apply_committed_block(self, finalized, base, execution_result=None):
+            if self.stale_apply_once:
+                self.stale_apply_once = False
+                return "STALE_SNAPSHOT"
+            return super().apply_committed_block(finalized, base, execution_result)
+
+    cluster = SimulationCluster(seed=16)
+    storage = TransientStorage(cluster.context)
+    eng = ConsensusEngine(
+        node_id="node2",
+        private_key_hex=cluster.private_keys["node2"],
+        context=cluster.context,
+        storage=storage,
+        transport=cluster.transports["node2"],
+        clock=cluster.clock,
+        block_validator=validate_structural_block,
+    )
+    eng.start()
+
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+    )
+    proposal = make_signed_proposal(
+        context=cluster.context, block=block, private_key_hex=cluster.private_keys["node1"]
+    )
+    eng.on_proposal(proposal, peer_id="node1")
+    for sender_id in ("node1", "node3"):
+        vote = make_signed_vote(
+            context=cluster.context,
+            height=1,
+            phase="PREPARE",
+            block_hash=block["block_hash"],
+            sender_id=sender_id,
+            private_key_hex=cluster.private_keys[sender_id],
+        )
+        if sender_id == "node3":
+            with pytest.raises(ConsensusError):
+                eng.on_vote(vote, expected_phase="PREPARE", peer_id=sender_id)
+        else:
+            eng.on_vote(vote, expected_phase="PREPARE", peer_id=sender_id)
+
+    assert eng.state == ConsensusState.PREPARING
+    eng.on_timer(TimerToken(height=1, view=0, kind="PREPARE", phase="PREPARE", attempt=0))
+    assert eng.state == ConsensusState.COMMITTING
+    assert eng.own_commit_vote is not None
+
+    for sender_id in ("node1", "node3"):
+        vote = make_signed_vote(
+            context=cluster.context,
+            height=1,
+            phase="COMMIT",
+            block_hash=block["block_hash"],
+            sender_id=sender_id,
+            private_key_hex=cluster.private_keys[sender_id],
+        )
+        if sender_id == "node3":
+            with pytest.raises(ConsensusError):
+                eng.on_vote(vote, expected_phase="COMMIT", peer_id=sender_id)
+        else:
+            eng.on_vote(vote, expected_phase="COMMIT", peer_id=sender_id)
+
+    assert eng.committed_height == 0
+    eng.on_timer(TimerToken(height=1, view=0, kind="COMMIT", phase="COMMIT", attempt=0))
+    assert eng.committed_height == 1
+    assert eng.tip_hash == block["block_hash"]
