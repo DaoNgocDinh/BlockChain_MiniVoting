@@ -136,6 +136,7 @@ class LedgerSnapshotView:
     committed_height: int
     tip_hash: str
     state_hash: str
+    accounts: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def target_height(self) -> int:

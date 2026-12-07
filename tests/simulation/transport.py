@@ -16,10 +16,15 @@ from src.consensus._wire import (
     public_key_from_private_hex,
     sha256_hex,
 )
-from src.consensus.engine import ConsensusEngine
+from src.consensus.engine import ConsensusEngine, validate_structural_block
 from src.consensus.errors import ConsensusError
 from src.consensus.memory_storage import InMemoryConsensusStorage
-from src.consensus.types import ConsensusChainContext, ConsensusRuntimeConfig, TimerToken
+from src.consensus.types import (
+    BlockValidatorPort,
+    ConsensusChainContext,
+    ConsensusRuntimeConfig,
+    TimerToken,
+)
 
 MessageKind = Literal["PROPOSE", "PREPARE", "COMMIT", "FINALIZED", "REQ_PROPOSAL", "TIMER"]
 
@@ -94,6 +99,9 @@ class SimulationCluster:
         seed: int = 42,
         delay_range_s: tuple[float, float] = (0.01, 0.05),
         runtime: ConsensusRuntimeConfig | None = None,
+        genesis_record: dict[str, Any] | None = None,
+        private_keys: dict[str, str] | None = None,
+        block_validator: BlockValidatorPort | None = None,
     ) -> None:
         self.rng = random.Random(seed)
         self.delay_range_s = delay_range_s
@@ -101,12 +109,13 @@ class SimulationCluster:
         self._queue: list[ScheduledEvent] = []
         self._seq = 0
 
-        self.private_keys: dict[str, str] = {
+        self.private_keys: dict[str, str] = private_keys or {
             nid: f"{idx + 1:064x}" for idx, nid in enumerate(NODE_IDS)
         }
-        self.genesis_record = build_genesis_record(self.private_keys)
+        self.genesis_record = genesis_record or build_genesis_record(self.private_keys)
         self.context = ConsensusChainContext.from_genesis_record(self.genesis_record)
         self.runtime = runtime or ConsensusRuntimeConfig()
+        effective_validator = block_validator or validate_structural_block
 
         self.storages: dict[str, InMemoryConsensusStorage] = {}
         self.engines: dict[str, ConsensusEngine] = {}
@@ -122,6 +131,7 @@ class SimulationCluster:
                 storage=storage,
                 transport=transport,
                 clock=self.clock,
+                block_validator=effective_validator,
                 runtime=self.runtime,
                 probe_jitter_fn=lambda j: self.rng.uniform(-j, j),
             )

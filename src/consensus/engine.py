@@ -43,17 +43,10 @@ from src.consensus.verification import (
 from src.consensus.votes import EarlyVoteBuffer, VoteSet
 
 
-def _default_block_validator(
+def validate_structural_block(
     block: Mapping[str, Any], snapshot: LedgerSnapshotView, context: ConsensusChainContext
-) -> Any:
-    """Use TV1's validate_block when available; otherwise verify structural commitments."""
-    try:
-        from src.core.execution import validate_block as core_validate_block
-
-        return core_validate_block(block, snapshot, context)
-    except ImportError:
-        pass
-
+) -> None:
+    """Pure structural block checks for decoupled consensus simulation tests."""
     header = block["header"]
     txs = block["transactions"]
     if not isinstance(txs, list) or not (1 <= len(txs) <= context.max_transactions_per_block):
@@ -73,7 +66,18 @@ def _default_block_validator(
         raise ConsensusError("INVALID_BLOCK", "tx_list_hash mismatch")
     if sha256_hex(canonical_bytes(dict(header))) != block["block_hash"]:
         raise ConsensusError("INVALID_BLOCK", "block_hash mismatch")
-    return None
+
+
+def _default_block_validator(
+    block: Mapping[str, Any], snapshot: LedgerSnapshotView, context: ConsensusChainContext
+) -> Any:
+    """Use TV1's validate_block when available; otherwise verify structural commitments."""
+    try:
+        from src.core.execution import validate_block as core_validate_block
+
+        return core_validate_block(block, snapshot, context)
+    except ImportError:
+        return validate_structural_block(block, snapshot, context)
 
 
 class ConsensusEngine:

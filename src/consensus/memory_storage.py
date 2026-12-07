@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
-from src.consensus._wire import VIEW_FIXED
+from src.consensus._wire import VIEW_FIXED, canonical_bytes, sha256_hex
 from src.consensus.errors import ConsensusError
 from src.consensus.types import (
     ConsensusChainContext,
@@ -28,11 +29,21 @@ class InMemoryConsensusStorage:
         self, context: ConsensusChainContext, initial_snapshot: LedgerSnapshotView | None = None
     ) -> None:
         self.context = context
-        self.snapshot = initial_snapshot or LedgerSnapshotView(
-            committed_height=0,
-            tip_hash=context.genesis_hash,
-            state_hash="",
-        )
+        if initial_snapshot is not None:
+            self.snapshot = initial_snapshot
+        else:
+            genesis_accounts = tuple(
+                MappingProxyType(dict(acc)) for acc in context.genesis.get("accounts", ())
+            )
+            genesis_state_hash = sha256_hex(
+                canonical_bytes([dict(acc) for acc in genesis_accounts])
+            )
+            self.snapshot = LedgerSnapshotView(
+                committed_height=0,
+                tip_hash=context.genesis_hash,
+                state_hash=genesis_state_hash,
+                accounts=genesis_accounts,
+            )
         self.leader_proposals: dict[int, dict[str, Any]] = {}
         self.pending_proposals: dict[int, dict[str, Any]] = {}
         self.locks: dict[int, str] = {}
@@ -206,6 +217,12 @@ class InMemoryConsensusStorage:
         new_state_hash = (
             getattr(execution_result, "state_hash", None) or block["header"]["state_hash"]
         )
+        raw_accounts = getattr(execution_result, "accounts", None)
+        next_accounts = (
+            tuple(MappingProxyType(dict(acc)) for acc in raw_accounts)
+            if raw_accounts is not None
+            else self.snapshot.accounts
+        )
         self.finalized_blocks[height] = copy.deepcopy(dict(finalized))
         self.locks.pop(height, None)
         self.pending_proposals.pop(height, None)
@@ -214,5 +231,6 @@ class InMemoryConsensusStorage:
             committed_height=height,
             tip_hash=block_hash,
             state_hash=new_state_hash,
+            accounts=next_accounts,
         )
         return "APPLIED"
