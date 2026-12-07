@@ -410,7 +410,17 @@ class ConsensusEngine:
                 outcome="duplicate",
                 reason=None,
             )
-            return IngressResult(outcome="duplicate", height=height, status_code=200)
+            # If quorum was already reached earlier but storage failed transiently
+            # (e.g. STORAGE_BUSY or STALE_SNAPSHOT), retry progression on duplicate vote.
+            progressed = self._progress_quorums(peer_id=peer_id)
+            if progressed is not None:
+                return progressed
+            return IngressResult(
+                outcome="duplicate",
+                height=height,
+                status_code=200,
+                prepared_certificate=self.prepared_certificate,
+            )
 
         self._record_event(
             peer_id=peer_id,
@@ -421,16 +431,27 @@ class ConsensusEngine:
             reason=None if res.outcome == "valid" else "OTHER_BLOCK_HASH",
         )
 
-        # Transition PREPARING / STALLED -> PREPARED -> COMMITTING when PREPARE quorum is met.
+        progressed = self._progress_quorums(peer_id=peer_id)
+        if progressed is not None:
+            return progressed
+
+        return IngressResult(
+            outcome="accepted",
+            height=height,
+            status_code=200,
+            prepared_certificate=self.prepared_certificate,
+        )
+
+    def _progress_quorums(self, *, peer_id: str | None = None) -> IngressResult | None:
+        """Advance state when PREPARE or COMMIT quorum is met (idempotent across retries)."""
         if (
-            phase == "PREPARE"
-            and self.prepare_votes is not None
+            self.prepare_votes is not None
             and self.prepare_votes.has_quorum()
             and self.own_commit_vote is None
+            and self.active_proposal is not None
         ):
             self._advance_to_commit_phase(peer_id=peer_id)
 
-        # Transition COMMITTING / STALLED -> DECIDED when COMMIT quorum is met.
         if (
             self.commit_votes is not None
             and self.commit_votes.has_quorum()
@@ -440,12 +461,7 @@ class ConsensusEngine:
             commit_cert = self.commit_votes.build_certificate()
             return self._finalize_round(self.active_proposal, commit_cert)
 
-        return IngressResult(
-            outcome="accepted",
-            height=height,
-            status_code=200,
-            prepared_certificate=self.prepared_certificate,
-        )
+        return None
 
     def _advance_to_commit_phase(self, *, peer_id: str | None = None) -> None:
         assert self.prepare_votes is not None
@@ -657,6 +673,13 @@ class ConsensusEngine:
         if token.kind == "PREPARE":
             if self.state != ConsensusState.PREPARING or token.attempt != self.retry_count:
                 return
+            try:
+                if self._progress_quorums() is not None:
+                    return
+            except ConsensusError:
+                pass
+            if self.state != ConsensusState.PREPARING:
+                return
             if self.retry_count < self.runtime.max_fast_retries:
                 self.retry_count += 1
                 own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
@@ -671,6 +694,13 @@ class ConsensusEngine:
         if token.kind == "COMMIT":
             if self.state != ConsensusState.COMMITTING or token.attempt != self.retry_count:
                 return
+            try:
+                if self._progress_quorums() is not None:
+                    return
+            except ConsensusError:
+                pass
+            if self.state != ConsensusState.COMMITTING:
+                return
             if self.retry_count < self.runtime.max_fast_retries:
                 self.retry_count += 1
                 own_commit = self.storage.get_own_signed_vote(self.target_height, "COMMIT")
@@ -683,6 +713,13 @@ class ConsensusEngine:
             return
 
         if token.kind == "STALLED_PROBE" and self.state == ConsensusState.STALLED:
+            try:
+                if self._progress_quorums() is not None:
+                    return
+            except ConsensusError:
+                pass
+            if self.state != ConsensusState.STALLED:
+                return
             # Dual-vote retransmission: emit both saved PREPARE and COMMIT so lagging peers recover.
             own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
             if own_prepare is not None:
