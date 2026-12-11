@@ -247,8 +247,8 @@ def test_t11_three_phase_real_sqlite_httpx_and_idempotent_certificate(tmp_path: 
         )
         try:
             loop = asyncio.get_running_loop()
-            for svc in services.values():
-                svc.start(loop)
+            for nid in NODE_IDS[:3]:
+                services[nid].start(loop)
 
             # Isolate node4 so commit must succeed strictly via 3/4 quorum (node1, node2, node3).
             router.offline_nodes.add("node4")
