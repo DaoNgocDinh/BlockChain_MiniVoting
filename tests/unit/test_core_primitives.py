@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from src.core.canonical import canonical_bytes, parse_strict_json, signing_bytes
-from src.core.models import validate_transaction
+from src.core.models import signed_context, validate_transaction
 from src.core.primitives import MAX_UINT, ValidationError
 
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "docs" / "fixtures" / "wire-v1.json"
@@ -109,3 +109,10 @@ def test_hex_fields_must_be_64_lowercase_chars(tx, bad):
 def test_parsed_fixture_roundtrips_through_strict_parser():
     data = parse_strict_json(FIXTURE_PATH.read_bytes())
     assert parse_strict_json(json.dumps(data).encode()) == data
+
+
+@pytest.mark.parametrize("bad_input", [None, "not-a-dict", ["list"], 123, {"protocol_version": 1}])
+def test_signed_context_rejects_non_mapping_or_missing_fields(bad_input):
+    with pytest.raises(ValidationError) as exc:
+        signed_context(bad_input)
+    assert exc.value.code == "INVALID_SCHEMA"
