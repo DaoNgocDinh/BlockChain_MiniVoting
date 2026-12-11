@@ -60,6 +60,7 @@ _CORE_CODE_TO_CONSENSUS: dict[str, tuple[str, int]] = {
     "BAD_PROPOSER": ("UNAUTHORIZED_VALIDATOR", 422),
     "UNKNOWN_NODE": ("UNAUTHORIZED_VALIDATOR", 422),
     "WRONG_CHAIN": ("CONTEXT_MISMATCH", 409),
+    "UNSUPPORTED_VERSION": ("CONTEXT_MISMATCH", 409),
     "INVALID_SIGNATURE": ("INVALID_SIGNATURE", 422),
     "INVALID_REQUEST": ("INVALID_REQUEST", 422),
 }
@@ -343,11 +344,13 @@ def validate_v1_block(
         raise ConsensusError("INVALID_BLOCK", "transaction count outside genesis block limits")
     if len(canonical_bytes(dict(checked_block))) > context.max_block_bytes:
         raise ConsensusError("INVALID_BLOCK", "block exceeds max_block_bytes")
-    if header["protocol_version"] != context.protocol_version:
+    if type(header["protocol_version"]) is not int or (
+        header["protocol_version"] != context.protocol_version
+    ):
         raise ConsensusError("CONTEXT_MISMATCH", "block header protocol_version mismatch")
     if header["chain_id"] != context.chain_id:
         raise ConsensusError("CONTEXT_MISMATCH", "block header chain_id mismatch")
-    if header["height"] != view.committed_height + 1:
+    if type(header["height"]) is not int or header["height"] != view.committed_height + 1:
         raise ConsensusError(
             "INVALID_BLOCK",
             f"expected block height {view.committed_height + 1}, got {header['height']}",
