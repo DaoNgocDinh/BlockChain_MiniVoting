@@ -786,6 +786,7 @@ class ConsensusEngine:
         self.early_buffer.clear()
         self._validated_execution = None
         self.retry_count = 0
+        self._events.clear()
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
 
