@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
 import { nodes, parseSignedTransaction, request as liveRequest } from './api'
 import { createMockApi, mockExamples, mockScenarios } from './mockApi'
+import { isCommitCertificate, isConsensusView } from './voteView'
 import { screens, txStates } from './wireframe'
 
 const hashPattern = /^[0-9a-f]{64}$/
 const pageSize = 20
+const liveRefreshMs = 1500
+
+function isUInt(value) {
+  return Number.isSafeInteger(value) && value >= 0
+}
 
 const errorMessages = {
   ABORTED: 'Đã hủy chờ phản hồi.',
@@ -18,6 +24,15 @@ const errorMessages = {
   PAYLOAD_TOO_LARGE: 'Tệp giao dịch vượt quá 4 KiB.',
   MALFORMED_JSON: 'Nội dung tệp không phải JSON hợp lệ.',
   INVALID_TRANSACTION: 'Cần JSON giao dịch đã ký do ví CLI xuất.',
+  BLOCK_NOT_FOUND: 'Node chưa có block ở height này.',
+  ROUND_NOT_FOUND: 'Node chưa có dữ liệu cho round này.',
+  NONCE_CONFLICT: 'Nonce xung đột với trạng thái của node.',
+  INSUFFICIENT_FUNDS: 'Số dư đã chốt không đủ.',
+  PENDING_CONFLICT: 'Tài khoản đã có giao dịch khác đang chờ.',
+  INVALID_REQUEST: 'Node từ chối định dạng yêu cầu.',
+  INVALID_SIGNATURE: 'Node từ chối chữ ký giao dịch.',
+  MEMPOOL_FULL: 'Hàng đợi giao dịch của node đã đầy.',
+  STORAGE_BUSY: 'Kho dữ liệu của node đang bận.',
 }
 
 function formatTime(ms) {
@@ -43,23 +58,32 @@ function ErrorMessage({ result }) {
   return <div className="notice request-error" role="alert">
     <strong>{errorMessages[result.error] ?? 'Node không thể xử lý yêu cầu.'}</strong>
     <p><code>{result.error}</code>{result.status ? ` · HTTP ${result.status}` : ''}</p>
+    {result.retryAfterSeconds !== undefined && <p>Node đề nghị thử lại sau {result.retryAfterSeconds} giây.</p>}
   </div>
 }
 
-function useQuery(request, nodeId, path) {
+function useQuery(request, nodeId, path, interval = 0) {
   const [result, setResult] = useState(null)
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
-    if (path) {
-      void request(nodeId, path, { signal: controller.signal }).then((response) => {
-        if (!controller.signal.aborted) setResult({ path, revision, response })
-      })
+    let nextRead
+    async function load() {
+      const response = await request(nodeId, path, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      setResult({ request, nodeId, path, revision, response })
+      if (interval > 0) nextRead = setTimeout(load, interval)
     }
-    return () => controller.abort()
-  }, [request, nodeId, path, revision])
+    if (path) void load()
+    return () => {
+      controller.abort()
+      clearTimeout(nextRead)
+    }
+  }, [request, nodeId, path, revision, interval])
+  const current = result?.request === request && result.nodeId === nodeId
+    && result.path === path && result.revision === revision
   return {
-    result: result?.path === path && result.revision === revision ? result.response : null,
+    result: current ? result.response : null,
     refresh: () => setRevision((current) => current + 1),
   }
 }
@@ -70,19 +94,20 @@ function Result({ result, children }) {
   return children(result.data)
 }
 
-function NodeCard({ request, nodeId, index }) {
-  const health = useQuery(request, nodeId, '/health').result
-  const status = useQuery(request, nodeId, '/status').result
-  const data = status?.data
+function NodeCard({ request, nodeId, index, interval, onOpenTimeline }) {
+  const health = useQuery(request, nodeId, '/health', interval).result
+  const status = useQuery(request, nodeId, '/status', interval).result
+  const data = health?.error ? null : status?.data
+  const connectionLost = ['OFFLINE', 'TIMEOUT', 'HTTP_502', 'HTTP_504'].includes(health?.error)
   const healthLabel = !health ? 'Đang kiểm tra' : health.data ? 'API phản hồi'
-    : health.error === 'OFFLINE' ? 'Ngoại tuyến' : 'Không đọc được health'
+    : connectionLost ? 'Mất kết nối' : 'Không đọc được health'
   return <article className="node">
     <h2>{nodeId}<span className="port">:{8001 + index}</span></h2>
     <p role="status" className={`badge ${health?.data ? 'good' : 'neutral'}`}>{healthLabel}</p>
     <Fields rows={[
       ['Leader', data?.leader_id],
       ['Consensus ready', health?.data ? String(health.data.consensus_ready) : null],
-      ['Trạng thái', data?.consensus_state ?? status?.error ?? 'Đang tải…'],
+      ['Trạng thái', health?.error ? null : data?.consensus_state ?? status?.error ?? 'Đang tải…'],
       ['Pha', data?.phase],
       ['Đồng bộ', data?.sync_state],
       ['Height đã chốt', data?.committed_height],
@@ -92,18 +117,22 @@ function NodeCard({ request, nodeId, index }) {
     {health?.error && <small>{health.error}</small>}
     {data?.consensus_state === 'STALLED' && <p>Node đang chờ đủ phiếu hợp lệ.</p>}
     <Hash label="Tip hash" value={data?.tip_hash} />
+    <button type="button" onClick={() => onOpenTimeline(nodeId)} aria-label={`Xem phiếu của ${nodeId}`}>
+      Xem phiếu
+    </button>
   </article>
 }
 
-function Network({ request }) {
+function Network({ request, mock, onOpenTimeline }) {
   const [version, refresh] = useState(0)
   return <>
     <div className="section-heading">
-      <p className="muted">Health cho biết tiến trình API đang phản hồi. Trạng thái đồng thuận nằm ở từng node.</p>
+      <p className="muted">{mock ? 'Trạng thái từ từng node mô phỏng.' : 'Tự cập nhật khoảng 1,5 giây sau mỗi phản hồi.'}</p>
       <button type="button" onClick={() => refresh((current) => current + 1)}>Kiểm tra lại</button>
     </div>
     <div className="nodes" key={version}>
-      {nodes.map((id, index) => <NodeCard key={id} request={request} nodeId={id} index={index} />)}
+      {nodes.map((id, index) => <NodeCard key={id} request={request} nodeId={id} index={index}
+        interval={mock ? 0 : liveRefreshMs} onOpenTimeline={onOpenTimeline} />)}
     </div>
   </>
 }
@@ -132,7 +161,9 @@ function LookupForm({ label, initial = '', onLookup }) {
 function Transaction({ request, nodeId, mock }) {
   const [txId, setTxId] = useState(mock ? mockExamples.transaction.tx_id : '')
   const [idPreset, setIdPreset] = useState(txId)
-  const { result, refresh } = useQuery(request, nodeId, txId ? `/transactions/${txId}` : null)
+  const { result, refresh } = useQuery(
+    request, nodeId, txId ? `/transactions/${txId}` : null, mock ? 0 : liveRefreshMs,
+  )
   const examples = mock ? [
     ['Giao dịch của kịch bản', mockExamples.transaction.tx_id],
     ['Đang chờ', mockExamples.pendingTxId],
@@ -234,8 +265,10 @@ function Wallet({ request, nodeId, mock, onLookup }) {
     {inputError && <ErrorMessage result={{ error: inputError }} />}
     {result?.error && <ErrorMessage result={result} />}
     {result?.data && <div className="notice" aria-live="polite">
-      <strong>{result.status === 202 ? 'Node đã tiếp nhận · HTTP 202' : 'Node đã biết mã giao dịch · HTTP 200'}</strong>
+      <strong>{result.data.admission === 'accepted' ? 'Node đã tiếp nhận' : 'Node đã biết mã giao dịch'}
+        {' · HTTP '}{result.status}</strong>
       <p>Tra cứu giao dịch để xác nhận trạng thái trên sổ cái.</p>
+      <p>Node tiếp nhận <strong>{result.data.observed_node_id}</strong></p>
       <p className="long-value"><code>{result.data.tx_id}</code></p>
       <button type="button" onClick={() => onLookup(result.data.tx_id)}>Tra cứu giao dịch vừa gửi</button>
     </div>}
@@ -251,9 +284,11 @@ function Account({ request, nodeId, mock }) {
       else setAddress(id)
     }} />
     <p className="muted">Số dư và nonce được đọc từ snapshot đã chốt.</p>
-    {address && <Result result={result}>{(data) => data.account?.address === address ? <>
+    {address && <Result result={result}>{(data) => data.account?.address === address
+      && [data.account.balance, data.account.nonce, data.committed_height].every(isUInt)
+      && typeof data.tip_hash === 'string' && hashPattern.test(data.tip_hash) ? <>
       <Fields rows={[
-          ['Node nguồn (adapter)', nodeId], ['Địa chỉ', data.account.address],
+        ['Node nguồn (adapter)', nodeId], ['Địa chỉ', data.account.address],
         ['Số dư đã chốt', data.account.balance], ['Nonce đã chốt', data.account.nonce],
         ['Height đã chốt', data.committed_height],
       ]} />
@@ -263,7 +298,7 @@ function Account({ request, nodeId, mock }) {
 }
 
 function HeightForm({ height, min = 0, onPick }) {
-  const [value, setValue] = useState(String(height))
+  const [value, setValue] = useState(height == null ? '' : String(height))
   const [error, setError] = useState(false)
   return <form className="lookup" onSubmit={(event) => {
     event.preventDefault()
@@ -323,8 +358,17 @@ function BlockDetail({ request, nodeId, height, onPick, certificateOnly = false 
             ['Node nguồn (adapter)', nodeId], ['Chain ID', data.genesis.chain_id], ['Leader', data.genesis.leader_id],
           ]} /><Hash label="Genesis hash" value={data.genesis_hash} /></>
       }
-      const block = data.proposal?.block
-      if (block?.header?.height !== height || !data.certificate || !Array.isArray(block.transactions)) {
+      const proposal = data.proposal
+      const block = proposal?.block
+      if (block?.header?.height !== height || proposal?.height !== height
+          || proposal.block_hash !== block.block_hash || !Array.isArray(block.transactions)
+          || !isCommitCertificate(data.certificate, {
+            height,
+            blockHash: block.block_hash,
+            protocolVersion: block.header.protocol_version,
+            chainId: block.header.chain_id,
+            view: proposal.view,
+          })) {
         return <ErrorMessage result={{ error: 'INVALID_RESPONSE' }} />
       }
       return <>
@@ -335,6 +379,11 @@ function BlockDetail({ request, nodeId, height, onPick, certificateOnly = false 
           ]} />
           <Hash value={block.block_hash} /><Hash label="Prev hash" value={block.header.prev_hash} />
           <Hash label="State hash" value={block.header.state_hash} />
+          <details className="hash">
+            <summary>Mã giao dịch trong block</summary>
+            <ul className="transaction-list">{block.transactions.map((tx, index) =>
+              <li key={index}><code>{tx?.tx_id ?? '—'}</code></li>)}</ul>
+          </details>
         </>}
         <Certificate certificate={data.certificate} nodeId={nodeId} />
       </>
@@ -343,57 +392,113 @@ function BlockDetail({ request, nodeId, height, onPick, certificateOnly = false 
 }
 
 function Certificate({ certificate, nodeId }) {
-  const signatures = certificate.signatures
-  if (!signatures || typeof signatures !== 'object' || Array.isArray(signatures)) {
-    return <ErrorMessage result={{ error: 'INVALID_RESPONSE' }} />
-  }
+  const signatures = Object.entries(certificate.signatures).sort(([left], [right]) => left.localeCompare(right))
   return <>
     <h2>Certificate COMMIT</h2>
     <Fields rows={[
       ['Node nguồn (adapter)', nodeId], ['Chain ID', certificate.chain_id], ['Height', certificate.height],
-      ['View', certificate.view], ['Phiên bản', certificate.protocol_version],
+      ['View', certificate.view], ['Phiên bản', certificate.protocol_version], ['Số validator ký', signatures.length],
     ]} />
     <Hash value={certificate.block_hash} />
-    <ul className="signatures">{Object.entries(signatures).map(([signer, signature]) =>
+    <ul className="signatures">{signatures.map(([signer, signature]) =>
       <li key={signer}><Hash label={signer} value={signature} /></li>)}</ul>
     <p className="muted">Certificate do adapter trả về. Node chịu trách nhiệm xác minh chữ ký.</p>
   </>
 }
 
-function Timeline({ request, nodeId, mock }) {
-  const [height, setHeight] = useState(1)
-  const { result, refresh } = useQuery(request, nodeId, mock ? `/consensus/${height}` : null)
-  return <section className="panel" aria-label="Vote timeline">
-    {!mock ? <p>Dữ liệu timeline từ node thật sẽ được tích hợp ở W3.</p> : <>
-      <HeightForm height={height} min={1} onPick={(next) => next === height ? refresh() : setHeight(next)} />
-      <Result result={result}>{({ round, events }) => <>
+function CertificateExplorer({ request, nodeId, mock }) {
+  const [selectedHeight, setHeight] = useState(null)
+  const { result } = useQuery(request, nodeId, mock ? null : '/status', mock ? 0 : liveRefreshMs)
+  const latest = result?.data?.committed_height
+  const height = selectedHeight ?? (mock ? mockExamples.blockHeight : isUInt(latest) ? latest : null)
+  if (height === null) {
+    return <section className="panel" aria-label="Chọn certificate">
+      <HeightForm height={null} onPick={setHeight} />
+      {result?.error ? <ErrorMessage result={result} /> : <p role="status">Đang tải height đã chốt…</p>}
+    </section>
+  }
+  return <>
+    {selectedHeight !== null && isUInt(latest) && latest !== height &&
+      <button type="button" onClick={() => setHeight(null)}>Về block mới nhất · {latest}</button>}
+    <BlockDetail key={height} request={request} nodeId={nodeId} height={height} onPick={setHeight} certificateOnly />
+  </>
+}
+
+function VoteEvents({ events, height }) {
+  if (events.length === 0) return <p>Node chưa trả sự kiện phiếu cho height này. Lịch sử có thể trống sau khi khởi động lại.</p>
+  return <div className="table-scroll" tabIndex={0} aria-label="Các sự kiện phiếu">
+    <table>
+      <caption>Phiếu quan sát tại height {height}</caption>
+      <thead><tr>
+        <th scope="col">Lượt</th><th scope="col">Thời gian</th><th scope="col">Peer</th>
+        <th scope="col">Sender</th><th scope="col">Pha</th><th scope="col">Block hash</th>
+        <th scope="col">Kết quả</th><th scope="col">Lý do</th>
+      </tr></thead>
+      <tbody>{events.map((event) => <tr key={event.seq}>
+        <td>{event.seq}</td>
+        <td>{formatTime(event.observed_at_ms)}<br /><small>{event.observed_at_ms} ms</small></td>
+        <td>{event.peer_id ?? '—'}</td>
+        <td>{event.sender_id ?? '—'}{event.outcome === 'invalid' && event.sender_id ? ' (khai báo)' : ''}</td>
+        <td>{event.phase}</td><td>{event.block_hash ? <Hash value={event.block_hash} label="Hash" /> : '—'}</td>
+        <td>{event.outcome}</td><td>{event.reason ?? '—'}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>
+}
+
+function RoundView({ request, nodeId, height, interval }) {
+  const { result, refresh } = useQuery(request, nodeId, `/consensus/${height}`, interval)
+  return <>
+    <div className="section-heading">
+      <h2>Height {height}</h2>
+      <button type="button" onClick={refresh}>Tải lại phiếu</button>
+    </div>
+    <Result result={result}>{(data) => {
+      if (!isConsensusView(data, nodeId, height)) return <ErrorMessage result={{ error: 'INVALID_RESPONSE' }} />
+      const { round, events } = data
+      return <>
         <Fields rows={[
-          ['Node nguồn', nodeId], ['Height', round.height], ['Trạng thái', round.consensus_state],
-          ['Pha', round.phase], ['PREPARE hợp lệ', round.prepare_count], ['COMMIT hợp lệ', round.commit_count],
+          ['Node nguồn', round.node_id], ['Trạng thái', round.consensus_state], ['Pha', round.phase],
+          ['Height đã chốt', round.committed_height], ['Quan sát lúc', formatTime(round.observed_at_ms)],
+          ['PREPARE hợp lệ', `${round.prepare_count}/3 · ${data.prepare_voter_ids.join(', ') || '—'}`],
+          ['COMMIT hợp lệ', `${round.commit_count}/3 · ${data.commit_voter_ids.join(', ') || '—'}`],
         ]} />
-        {events.length === 0 ? <p>Chưa có sự kiện phiếu cho round này.</p> :
-          <div className="table-scroll" tabIndex={0} aria-label="Các sự kiện phiếu">
-            <table><thead><tr><th>Lượt</th><th>Peer</th><th>Sender</th><th>Pha</th><th>Kết quả</th><th>Lý do</th></tr></thead>
-              <tbody>{events.map((event) => <tr key={event.seq}>
-                <td>{event.seq}</td><td>{event.peer_id ?? '—'}</td>
-                <td>{event.sender_id ?? '—'}{event.outcome === 'invalid' && event.sender_id ? ' (khai báo)' : ''}</td>
-                <td>{event.phase}</td><td>{event.outcome}</td><td>{event.reason ?? '—'}</td>
-              </tr>)}</tbody>
-            </table>
-          </div>}
-      </>}</Result>
-    </>}
+        <Hash value={round.proposal_hash} />
+        <VoteEvents events={events} height={height} />
+        {data.certificate && <Certificate certificate={data.certificate} nodeId={nodeId} />}
+      </>
+    }}</Result>
+  </>
+}
+
+function Timeline({ request, nodeId, mock }) {
+  const [selectedHeight, setHeight] = useState(null)
+  const interval = mock ? 0 : liveRefreshMs
+  const { result } = useQuery(request, nodeId, mock ? null : '/status', interval)
+  const current = mock ? mockExamples.blockHeight : result?.data?.target_height
+  const committed = result?.data?.committed_height
+  const height = selectedHeight ?? (isUInt(current) && current > 0 ? current : null)
+  return <section className="panel" aria-label="Vote timeline">
+    <HeightForm key={height} height={height} min={1} onPick={setHeight} />
+    <div className="actions">
+      {selectedHeight !== null && <button type="button" onClick={() => setHeight(null)}>
+        Theo dõi round hiện tại
+      </button>}
+      {isUInt(committed) && committed > 0 && committed !== height &&
+        <button type="button" onClick={() => setHeight(committed)}>Xem height đã chốt · {committed}</button>}
+    </div>
+    {height !== null ? <RoundView key={height} request={request} nodeId={nodeId} height={height} interval={interval} />
+      : result?.error ? <ErrorMessage result={result} /> : <p role="status">Đang tải round hiện tại…</p>}
   </section>
 }
 
-function DashboardScreen({ screen, request, nodeId, mock }) {
+function DashboardScreen({ screen, request, nodeId, mock, onOpenTimeline }) {
   const [height, setHeight] = useState(mock ? mockExamples.blockHeight : 0)
-  if (screen === 'network') return <Network request={request} />
+  if (screen === 'network') return <Network request={request} mock={mock} onOpenTimeline={onOpenTimeline} />
   if (screen === 'transaction') return <Transaction request={request} nodeId={nodeId} mock={mock} />
   if (screen === 'account') return <Account request={request} nodeId={nodeId} mock={mock} />
   if (screen === 'block') return <Blocks request={request} nodeId={nodeId} height={height} openBlock={setHeight} />
-  if (screen === 'certificate') return <BlockDetail key={height} request={request} nodeId={nodeId}
-    height={height} onPick={setHeight} certificateOnly />
+  if (screen === 'certificate') return <CertificateExplorer request={request} nodeId={nodeId} mock={mock} />
   return <Timeline request={request} nodeId={nodeId} mock={mock} />
 }
 
@@ -440,7 +545,10 @@ export default function App() {
         </label>}
       </div>
       <DashboardScreen key={`${mode}:${scenario}:${screen}:${nodeId}`} screen={screen}
-        request={request} nodeId={nodeId} mock={mock} />
+        request={request} nodeId={nodeId} mock={mock} onOpenTimeline={(id) => {
+          setNodeId(id)
+          setScreen('timeline')
+        }} />
     </main>
   </div>
 }
