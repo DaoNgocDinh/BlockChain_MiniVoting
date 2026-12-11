@@ -21,14 +21,17 @@ import pytest
 from src.api.app import create_app
 from src.api.schemas import AccountState, NodeId
 from src.consensus import (
+    ConsensusChainContext,
     ConsensusError,
     ConsensusNodeService,
     ConsensusRuntimeConfig,
     ConsensusState,
+    LedgerSnapshotView,
     build_v1_block,
     execution_result_to_storage_dto,
     make_signed_proposal,
     make_signed_vote,
+    validate_v1_block,
     verify_certificate,
 )
 from src.consensus._wire import (
@@ -40,6 +43,7 @@ from src.consensus._wire import (
     sign_message,
     signing_bytes,
 )
+from src.consensus.core_adapter import _map_core_error
 from src.network import ClusterConfig, HttpPeerTransport, load_cluster_config
 from src.storage import NodeStorage
 
@@ -654,6 +658,54 @@ def test_observation_timeline_and_tv1_to_tv3_dto_bridge(tmp_path: Path) -> None:
                 await tr.aclose()
 
     asyncio.run(_run())
+
+
+def test_core_adapter_rejects_bool_header_fields_and_maps_unsupported_version() -> None:
+    """TV1 review fixes: reject bool protocol_version/height and map UNSUPPORTED_VERSION."""
+
+    class _UnsupportedVersionError(Exception):
+        code = "UNSUPPORTED_VERSION"
+
+    mapped = _map_core_error(_UnsupportedVersionError("bad version"))
+    assert mapped.code == "CONTEXT_MISMATCH"
+    assert mapped.status_code == 409
+
+    validator_keys = {nid: f"{idx + 61:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{65:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis_record = _build_genesis(
+        "minivoting-w3-bool",
+        validator_keys,
+        [{"address": sender_addr, "balance": 50, "nonce": 0}],
+    )
+    ctx = ConsensusChainContext.from_genesis_record(genesis_record)
+    accounts = tuple(MappingProxyType(acc) for acc in genesis_record["genesis"]["accounts"])
+    snap = LedgerSnapshotView(
+        committed_height=0,
+        tip_hash=ctx.genesis_hash,
+        state_hash=sha256_hex(canonical_bytes([dict(acc) for acc in accounts])),
+        accounts=accounts,
+    )
+    tx = _make_signed_tx(
+        chain_id="minivoting-w3-bool",
+        sender_private_key_hex=sender_priv,
+        recipient="f" * 64,
+        amount=10,
+        nonce=1,
+    )
+    valid_block = build_v1_block(snap, [tx], ctx, timestamp_ms=1000)
+
+    bool_ver_block = copy.deepcopy(valid_block)
+    bool_ver_block["header"]["protocol_version"] = True
+    with pytest.raises(ConsensusError) as exc_ver:
+        validate_v1_block(bool_ver_block, snap, ctx)
+    assert exc_ver.value.code == "CONTEXT_MISMATCH"
+
+    bool_height_block = copy.deepcopy(valid_block)
+    bool_height_block["header"]["height"] = True
+    with pytest.raises(ConsensusError) as exc_height:
+        validate_v1_block(bool_height_block, snap, ctx)
+    assert exc_height.value.code == "INVALID_BLOCK"
 
 
 def _reserve_free_ports(count: int) -> list[int]:
