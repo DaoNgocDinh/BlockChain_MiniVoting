@@ -594,7 +594,7 @@ def test_three_phase_and_recovery_pass_execution_result_and_base_snapshot() -> N
 
 
 def test_storage_busy_and_stale_snapshot_rollback_state_cleanly() -> None:
-    from src.consensus.engine import ConsensusEngine
+    from src.consensus.engine import ConsensusEngine, validate_structural_block
     from src.consensus.memory_storage import InMemoryConsensusStorage
 
     class FlakyStorage(InMemoryConsensusStorage):
@@ -631,6 +631,7 @@ def test_storage_busy_and_stale_snapshot_rollback_state_cleanly() -> None:
         storage=flaky,
         transport=cluster.transports["node2"],
         clock=cluster.clock,
+        block_validator=validate_structural_block,
     )
     eng.start()
 
