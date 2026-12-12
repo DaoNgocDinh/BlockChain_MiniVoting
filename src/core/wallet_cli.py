@@ -22,6 +22,7 @@ from src.core.signing import build_signed_transaction
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MAX_HTTP_RESPONSE_BYTES = 64 * 1024
 HttpSender = Callable[[str, bytes, float], tuple[int, Any]]
 
 
@@ -60,6 +61,13 @@ def _validate_node_url(node_url: str) -> str:
     return f"{base}/transactions"
 
 
+def _read_bounded_response(stream: Any, limit: int = MAX_HTTP_RESPONSE_BYTES) -> bytes:
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValidationError("RESPONSE_TOO_LARGE", f"HTTP response exceeds {limit} bytes")
+    return raw
+
+
 def _default_http_post(url: str, body: bytes, timeout_s: float) -> tuple[int, Any]:
     request = urllib.request.Request(
         url,
@@ -69,10 +77,10 @@ def _default_http_post(url: str, body: bytes, timeout_s: float) -> tuple[int, An
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:  # noqa: S310
-            raw = response.read()
+            raw = _read_bounded_response(response)
             return response.status, json.loads(raw.decode("utf-8")) if raw else {}
     except urllib.error.HTTPError as exc:
-        raw = exc.read()
+        raw = _read_bounded_response(exc)
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, json.JSONDecodeError):

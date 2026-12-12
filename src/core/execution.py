@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from src.core.canonical import canonical_bytes
 from src.core.genesis import validate_genesis_record
 from src.core.models import (
     compute_block_hash,
@@ -192,4 +193,7 @@ def build_block(
         "tx_list_hash": compute_tx_list_hash(txs),
         "state_hash": result.state_hash,
     }
-    return {"header": header, "transactions": txs, "block_hash": compute_block_hash(header)}
+    block = {"header": header, "transactions": txs, "block_hash": compute_block_hash(header)}
+    if len(canonical_bytes(block)) > context.max_block_bytes:
+        raise ValidationError("BLOCK_TOO_LARGE", "built block exceeds max_block_bytes")
+    return block
