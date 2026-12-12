@@ -99,6 +99,9 @@ def compute_tx_id(tx: Mapping[str, Any]) -> str:
     return sha256_hex(canonical_bytes(tx_fields(tx)))
 
 
+hash_transaction = compute_tx_id
+
+
 def validate_transaction(value: Any, chain_id: str | None = None) -> dict[str, Any]:
     """Check schema, sender derivation and tx_id; signature is verified in W2."""
     tx = check_object(value, "transaction", TRANSACTION_FIELDS)
@@ -186,8 +189,13 @@ def validate_block_shape(
 # ---------------------------------------------------------- signed context --
 
 
-def signed_context(message: Mapping[str, Any]) -> dict[str, Any]:
+def signed_context(message: Any) -> dict[str, Any]:
     """Project exactly the seven SignedContext fields; envelope fields are dropped."""
+    if not isinstance(message, Mapping):
+        raise ValidationError("INVALID_SCHEMA", "signed_context input must be an object")
+    missing = [name for name in SIGNED_CONTEXT_FIELDS if name not in message]
+    if missing:
+        raise ValidationError("INVALID_SCHEMA", f"signed_context missing={missing}")
     context = {name: message[name] for name in SIGNED_CONTEXT_FIELDS}
     check_version(context["protocol_version"])
     check_chain_id(context["chain_id"])

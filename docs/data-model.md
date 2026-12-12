@@ -1,6 +1,6 @@
-# Data model và genesis · TV1 (W1)
+# Data model, thực thi và ví CLI · TV1 (W1–W2)
 
-Tài liệu triển khai cho issue #1. Đặc tả gốc là [mô hình wire v1](wire-models.md);
+Tài liệu triển khai cho issue #1 và #5. Đặc tả gốc là [mô hình wire v1](wire-models.md);
 khi có khác biệt, `wire-models.md` là nguồn chuẩn và tài liệu này phải cập nhật theo.
 
 ## 1. Bố cục `src/core`
@@ -12,9 +12,11 @@ khi có khác biệt, `wire-models.md` là nguồn chuẩn và tài liệu này 
 | `models.py` | `AccountState`, `Transaction`, `BlockHeader`, `Block`, phép chiếu `TxFields` và `SignedContext`; `compute_tx_id`, `compute_tx_list_hash`, `compute_state_hash`, `compute_block_hash` |
 | `genesis.py` | `validate_genesis`, `build_genesis`, `validate_genesis_record(trusted_hash)`, `load_genesis_record`, tra khóa registry và `check_node_key_matches` |
 | `keys.py`, `dev_genesis.py` | Sinh khóa Ed25519 raw 32 byte (hex) và genesis phát triển từ `config/nodes.json` |
+| `signing.py` | `sign_message`, `verify_signature` (Ed25519), `transaction_signing_bytes`, `context_signing_bytes`, `build_signed_transaction` |
+| `execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` (thực thi tuần tự thuần trên bản sao snapshot) |
+| `wallet_cli.py` | Ví CLI demo (`keygen`, `address`, `sign`, `send`) dùng chung quy tắc serialize/ký với core; không in lộ private key |
 
-Các hàm kiểm tra chỉ đọc, không truy cập DB/mạng/đồng hồ. Kiểm số dư, nonce,
-chữ ký và thực thi block trên snapshot thuộc issue #5 (W2).
+Các hàm kiểm tra và thực thi hoàn toàn thuần (chỉ đọc snapshot, không truy cập DB/mạng/đồng hồ, không sửa state bền vững trước khi COMMIT).
 
 ## 2. Quy tắc chính
 
@@ -50,7 +52,18 @@ chia sẻ khóa ngoài Git; mọi node so hash tự tính với `genesis.sha256`
 (`load_genesis_record(path, trusted_hash)`) và đối chiếu khóa riêng với registry
 (`check_node_key_matches`) trước khi chạy.
 
-## 4. Test vector và bằng chứng
+## 4. Ví CLI demo
+
+```powershell
+.\.venv\Scripts\python.exe scripts/wallet.py keygen --key-file keys/wallets/alice.key
+.\.venv\Scripts\python.exe scripts/wallet.py address --key-file keys/wallets/bob.key
+.\.venv\Scripts\python.exe scripts/wallet.py sign --key-file keys/wallets/alice.key --recipient <bob_address> --amount 20 --nonce 1 --output data/tx1.json
+.\.venv\Scripts\python.exe scripts/wallet.py send --tx-file data/tx1.json --node-url http://127.0.0.1:8001
+```
+
+- Lệnh `send` chỉ cho phép `https://` hoặc loopback (`127.0.0.1`/`localhost`) và trả `finality_note = accepted_not_committed` cho HTTP `202` để không nhầm trạng thái tiếp nhận với đã chốt.
+
+## 5. Test vector và bằng chứng
 
 `docs/fixtures/wire-v1.json` là vector công khai dùng chung. `tests/unit/` kiểm:
 
@@ -60,11 +73,13 @@ chia sẻ khóa ngoài Git; mọi node so hash tự tính với `genesis.sha256`
 | Fixture | `genesis_hash`, `tx_id`, canonical bytes header/transaction/post-state, `state_hash`, `block_hash` và bytes ký của cả bốn domain khớp fixture |
 | Tamper | Sửa amount trong block đính kèm → `TX_ID_MISMATCH`; sửa header → `BLOCK_HASH_MISMATCH` |
 | Genesis | 14 biến thể sai bị từ chối; bốn node nạp cùng `genesis_hash`; khóa node khớp registry; genesis công khai không chứa private key; file sinh ra bị git-ignore |
+| T02, T04, T14 | Chữ ký Ed25519 trên fixture `wire-v1.json` (tx, proposal, prepare, commit); sửa chữ ký/amount/tx_id/khóa ký bị loại; chữ ký không tái sử dụng chéo phase/domain/chain/height |
+| T03, T06–T09 | Thực thi tuần tự `execute_block` và `validate_block`: tạo tài khoản mới, nhiều giao dịch cùng sender, tự chuyển tiền, không sửa snapshot gốc, chặn sai nonce/chi vượt số dư tích lũy (T07)/sai `prev_hash`/`height`/`proposer_id`/`state_hash` |
+| Wallet CLI | Tạo khóa không lộ private seed, xuất địa chỉ, ký giao dịch thực thi được, chặn input/URL không hợp lệ và phân biệt `202 accepted` với `committed` |
 
 Chạy: `.\.venv\Scripts\python.exe -m pytest tests/unit`.
 
-## 5. Giới hạn hiện tại
+## 6. Giới hạn hiện tại
 
-- Chưa xác minh chữ ký Ed25519 của giao dịch/vote, chưa kiểm số dư/nonce/`prev_hash`
-  theo ledger và chưa có ví CLI — thuộc issue #5.
+- Mempool chống trùng, chọn thứ tự giao dịch cho proposer và tích hợp atomic commit thuộc issue #9 (W3).
 - Thêm dependency `cryptography` (thư viện chuẩn Python không có Ed25519).

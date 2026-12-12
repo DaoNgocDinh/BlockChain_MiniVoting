@@ -95,3 +95,35 @@ def check_list(value: Any, field: str) -> list[Any]:
     if not isinstance(value, list):
         raise ValidationError("INVALID_SCHEMA", f"{field} must be an array")
     return value
+
+
+# Fine-grained core codes -> HTTP error codes of docs/api-contract.md.
+_API_CODES = {
+    "INVALID_SIGNATURE": "INVALID_SIGNATURE",
+    "NONCE_CONFLICT": "NONCE_CONFLICT",
+    "INSUFFICIENT_FUNDS": "INSUFFICIENT_FUNDS",
+    "WRONG_CHAIN": "CONTEXT_MISMATCH",
+    "UNSUPPORTED_VERSION": "CONTEXT_MISMATCH",
+}
+_BLOCK_CODES = {
+    "BAD_HEIGHT",
+    "BAD_PREV_HASH",
+    "BAD_PROPOSER",
+    "BLOCK_HASH_MISMATCH",
+    "BLOCK_TOO_LARGE",
+    "DUPLICATE_TX",
+    "EMPTY_BLOCK",
+    "INVALID_BLOCK_SIZE",
+    "STATE_HASH_MISMATCH",
+    "SUPPLY_MISMATCH",
+    "TX_LIST_HASH_MISMATCH",
+}
+
+
+def api_error_code(code: str, *, in_block: bool = False) -> str:
+    """Map a ValidationError code to the stable API code used by TV3's routes."""
+    if code in _API_CODES:
+        return _API_CODES[code]
+    if in_block or code in _BLOCK_CODES:
+        return "INVALID_BLOCK"
+    return "INVALID_TRANSACTION"
