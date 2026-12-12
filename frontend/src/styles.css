@@ -51,6 +51,7 @@ select { min-height: 44px; border: 1px solid #9eaeb9; border-radius: 6px; paddin
 .node .fields dt { font-size: .7rem; margin-bottom: 4px; }
 .node .fields { margin: 16px 0 0; }
 .node small { font-size: .65rem; overflow-wrap: anywhere; }
+.node button { margin-top: 12px; }
 .hash { font-size: .75rem; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .hash summary { overflow-wrap: anywhere; min-height: 32px; }
 .hash code { display: block; overflow-wrap: anywhere; padding: 8px 0; }
@@ -90,6 +91,9 @@ footer { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-betwe
 .input-error { grid-column: 1 / -1; color: #8a3022; margin: 0; }
 .long-value { overflow-wrap: anywhere; }
 .signatures { list-style: none; margin: 12px 0; padding: 0; }
+.transaction-list { padding-inline-start: 16px; }
+.table-scroll .hash { min-width: 140px; border: 0; }
+.table-scroll .hash code { max-width: 18ch; }
 .section-heading h2, .page-header h1 { margin-bottom: 0; }
 .wallet-panel .notice button { margin-top: 12px; }
 @media (max-width: 440px) { .lookup { grid-template-columns: minmax(0, 1fr); } }

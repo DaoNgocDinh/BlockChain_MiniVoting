@@ -1,6 +1,34 @@
 # Dashboard MiniVoting · TV4
 
-## W2 · Dashboard và ví demo
+## W3 · Explorer và vote timeline
+
+[Issue #12](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/12)
+mở rộng dashboard W2 theo [hợp đồng API v1](api-contract.md).
+
+- Mỗi thẻ node đọc `/health` và `/status` độc lập. Dashboard đọc lại khoảng
+  1,5 giây sau mỗi phản hồi. Khi health báo lỗi, thẻ hạ trạng thái kết nối và
+  bỏ height, tip và phase cũ. Khi health còn đáp ứng nhưng status trả 503,
+  thẻ vẫn báo API có phản hồi và hiện mã lỗi từ status.
+- Chọn **Xem phiếu** trên một thẻ để theo dõi `/consensus/{height}` của node
+  đó. Mặc định dùng target height từ status. Có thể nhập height cụ thể hoặc
+  quay về round hiện tại. Bảng gồm thứ tự, thời điểm node quan sát, peer,
+  sender, pha, block hash, kết quả và lý do. Sender của phiếu invalid được
+  ghi là danh tính khai báo. Round đã chốt có thể trả lịch sử sự kiện trống.
+- Explorer hiện các giao dịch trong block và certificate đã trả về từ node.
+  Tab Certificate mặc định mở height đã chốt mới nhất của node nguồn.
+  UI kiểm tra height, hash, context và cấu trúc danh sách người ký trước khi
+  hiện certificate. Node xác minh chữ ký, và smoke test kiểm tra lại bằng
+  public key trong genesis.
+- Màn giao dịch đọc trạng thái từ lookup. Biên nhận POST ghi node xử lý và
+  cho biết giao dịch mới hay đã biết. Số dư và nonce lấy từ snapshot đã chốt.
+  Khi API trả `Retry-After` theo v1, UI hiện thời gian chờ.
+
+Xem điều kiện chạy và quy trình đối chiếu trên bốn node trong
+[hướng dẫn demo W3](demo/w3-dashboard.md).
+
+## W2 · Hồ sơ dashboard và ví demo
+
+Phần dưới ghi lại phạm vi bàn giao W2.
 
 [Issue #8](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/8) mở rộng
 [wireframe W1 đã merge](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/pull/29)

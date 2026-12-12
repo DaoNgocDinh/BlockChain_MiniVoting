@@ -139,7 +139,13 @@ export async function request(nodeId, path, { body, signal, fetcher = fetch } = 
   if (requestSignal.aborted) return { error: requestFailure(requestSignal), status: null }
   if (!response.ok) {
     const code = payload?.detail?.code ?? payload?.error?.code
-    return { error: typeof code === 'string' ? code : `HTTP_${status}`, status }
+    const error = { error: typeof code === 'string' ? code : `HTTP_${status}`, status }
+    const retryAfter = response.headers.get('Retry-After')
+    if ((status === 429 || (status === 503 && code === 'STORAGE_BUSY'))
+        && retryAfter && /^\d+$/.test(retryAfter) && Number.isSafeInteger(Number(retryAfter))) {
+      error.retryAfterSeconds = Number(retryAfter)
+    }
+    return error
   }
   if (!hasExpectedSource(payload, nodeId, path)) return { error: 'INVALID_RESPONSE', status }
   if (path.startsWith('/transactions/') && payload.tx_id !== path.slice('/transactions/'.length)) {
