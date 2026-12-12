@@ -155,15 +155,15 @@ def test_built_block_round_trips_through_validation(chain):
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "code"),
+    ("field", "value", "code", "expected_api"),
     [
-        ("height", 2, "BAD_HEIGHT"),
-        ("prev_hash", "1" * 64, "BAD_PREV_HASH"),
-        ("proposer_id", "node2", "BAD_PROPOSER"),
-        ("state_hash", "2" * 64, "STATE_HASH_MISMATCH"),
+        ("height", 2, "BAD_HEIGHT", "INVALID_BLOCK"),
+        ("prev_hash", "1" * 64, "BAD_PREV_HASH", "INVALID_BLOCK"),
+        ("proposer_id", "node2", "BAD_PROPOSER", "UNAUTHORIZED_VALIDATOR"),
+        ("state_hash", "2" * 64, "STATE_HASH_MISMATCH", "INVALID_BLOCK"),
     ],
 )
-def test_t08_t09_header_commitments_are_enforced(chain, field, value, code):
+def test_t08_t09_header_commitments_are_enforced(chain, field, value, code, expected_api):
     from src.core.models import compute_block_hash
 
     block = build_block(
@@ -173,7 +173,21 @@ def test_t08_t09_header_commitments_are_enforced(chain, field, value, code):
     # Re-hash so the only defect is the semantic one under test.
     block["block_hash"] = compute_block_hash(block["header"])
     error = _expect(code, validate_block, block, chain.snapshot, chain.context)
-    assert api_error_code(error.code) == "INVALID_BLOCK"
+    assert api_error_code(error.code) == expected_api
+
+
+def test_build_block_enforces_max_block_bytes(chain):
+    from dataclasses import replace
+
+    tiny_context = replace(chain.context, max_block_bytes=128)
+    with pytest.raises(ValidationError) as exc:
+        build_block(
+            chain.snapshot,
+            [chain.tx(chain.alice, chain.bob, 1, 1)],
+            tiny_context,
+            timestamp_ms=TS,
+        )
+    assert exc.value.code == "BLOCK_TOO_LARGE"
 
 
 def test_block_with_invalid_transaction_signature_is_rejected(chain):
@@ -190,6 +204,7 @@ def test_block_with_invalid_transaction_signature_is_rejected(chain):
 
 def test_api_error_code_mapping():
     assert api_error_code("NONCE_CONFLICT") == "NONCE_CONFLICT"
+    assert api_error_code("BAD_PROPOSER") == "UNAUTHORIZED_VALIDATOR"
     assert api_error_code("WRONG_CHAIN") == "CONTEXT_MISMATCH"
     assert api_error_code("TX_ID_MISMATCH") == "INVALID_TRANSACTION"
     assert api_error_code("TX_ID_MISMATCH", in_block=True) == "INVALID_BLOCK"
