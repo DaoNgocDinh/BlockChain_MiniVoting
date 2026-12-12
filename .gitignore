@@ -22,6 +22,10 @@ keys/
 *.key
 *.pem
 
+# Locally generated genesis (public, but bound to keys that exist only on this machine)
+config/genesis.json
+config/genesis.sha256
+
 # Per-node runtime files
 data/
 logs/
