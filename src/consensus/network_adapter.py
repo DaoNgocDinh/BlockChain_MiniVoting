@@ -66,7 +66,11 @@ class AsyncConsensusTransportAdapter:
         self._loop = running
         return running
 
-    def _schedule_coro(self, coro_factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    def _schedule_coro(
+        self,
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
+        guard: Callable[[], bool] | None = None,
+    ) -> None:
         if self._closed:
             return
         loop = self._get_loop()
@@ -77,7 +81,9 @@ class AsyncConsensusTransportAdapter:
             return
 
         def _spawn() -> None:
-            if self._closed:
+            if self._closed or loop.is_closed():
+                return
+            if guard is not None and not guard():
                 return
             task = loop.create_task(coro_factory())
             self._tasks.add(task)
@@ -149,11 +155,14 @@ class AsyncConsensusTransportAdapter:
         leader_id: NodeId = self.context.leader_id  # type: ignore[assignment]
         if leader_id == self.node_id:
             return
-        if height in self._inflight_proposal_heights:
-            return
+
+        def _reserve() -> bool:
+            if height in self._inflight_proposal_heights:
+                return False
+            self._inflight_proposal_heights.add(height)
+            return True
 
         async def _fetch() -> None:
-            self._inflight_proposal_heights.add(height)
             try:
                 proposal = await self.http_transport.fetch_proposal(leader_id, height)
                 if proposal is not None and self._on_proposal_fetched is not None:
@@ -161,7 +170,7 @@ class AsyncConsensusTransportAdapter:
             finally:
                 self._inflight_proposal_heights.discard(height)
 
-        self._schedule_coro(_fetch)
+        self._schedule_coro(_fetch, guard=_reserve)
 
     def schedule_timer(self, delay_s: float, token: TimerToken) -> None:
         if self._closed:

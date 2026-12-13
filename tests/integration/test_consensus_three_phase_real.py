@@ -285,6 +285,9 @@ def test_t11_three_phase_real_sqlite_httpx_and_idempotent_certificate(tmp_path: 
                 assert snap.accounts[recipient_addr].nonce == 0
                 assert storages[nid].verify_durability_pragmas() == ("wal", 2)
 
+            for nid in NODE_IDS[:3]:
+                await services[nid].wait_idle()
+
             # Reconnect node4 and send FinalizedBlock -> verifies cert independently & applies once.
             router.offline_nodes.remove("node4")
             async with httpx.AsyncClient(
@@ -859,3 +862,117 @@ def test_four_real_processes_commit_signed_tx_to_identical_ledger(tmp_path: Path
                 proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+def test_peer_http_ingress_leaves_peer_id_none_and_preserves_sender_id(tmp_path: Path) -> None:
+    """HTTP /peer/* ingress records sender_id from payload while leaving peer_id=None."""
+    validator_keys = {nid: f"{idx + 61:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{141:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis_record = _build_genesis(
+        "minivoting-w3-peerid",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx = _make_signed_tx(
+        chain_id="minivoting-w3-peerid",
+        sender_private_key_hex=sender_priv,
+        recipient="2" * 64,
+        amount=15,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        _cluster, storages, transports, services, apps, _router = _build_asgi_cluster(
+            tmp_path, genesis_record, validator_keys
+        )
+        try:
+            block = build_v1_block(
+                storages["node2"].load_snapshot(),
+                [tx],
+                services["node2"].context,
+                timestamp_ms=4000,
+            )
+            proposal = make_signed_proposal(
+                context=services["node2"].context,
+                block=block,
+                private_key_hex=validator_keys["node1"],
+            )
+            vote = make_signed_vote(
+                context=services["node2"].context,
+                height=1,
+                phase="PREPARE",
+                block_hash=proposal["block_hash"],
+                sender_id="node1",
+                private_key_hex=validator_keys["node1"],
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=apps["node2"]), base_url="http://node2"
+            ) as client2:
+                r_prop = await client2.post("/peer/propose", json=proposal)
+                assert r_prop.status_code == 200
+                r_vote = await client2.post("/peer/prepare", json=vote)
+                assert r_vote.status_code == 200
+
+            view = services["node2"].get_consensus_view(1)
+            assert view is not None
+            remote_events = [ev for ev in view.events if ev.sender_id == "node1"]
+            assert len(remote_events) == 1
+            assert remote_events[0].peer_id is None
+            assert remote_events[0].outcome == "valid"
+        finally:
+            for svc in services.values():
+                await svc.aclose()
+            for tr in transports.values():
+                await tr.aclose()
+
+    asyncio.run(_run())
+
+
+def test_transport_request_proposal_dedups_concurrent_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """request_proposal deduplicates concurrent thread calls cleanly on the event loop thread."""
+    validator_keys = {nid: f"{idx + 71:064x}" for idx, nid in enumerate(NODE_IDS)}
+    genesis_record = _build_genesis("minivoting-w3-dedup", validator_keys, [])
+
+    async def _run() -> None:
+        _cluster, _storages, transports, services, _apps, _router = _build_asgi_cluster(
+            tmp_path, genesis_record, validator_keys
+        )
+        try:
+            loop = asyncio.get_running_loop()
+            services["node2"].start(loop)
+            gate = asyncio.Event()
+            fetch_calls: list[tuple[str, int]] = []
+
+            async def _stub_fetch_proposal(peer_id: str, height: int) -> Any:
+                fetch_calls.append((peer_id, height))
+                await gate.wait()
+                return None
+
+            monkeypatch.setattr(transports["node2"], "fetch_proposal", _stub_fetch_proposal)
+
+            adapter = services["node2"].transport_adapter
+            adapter.request_proposal(1)
+            await asyncio.gather(
+                *(asyncio.to_thread(adapter.request_proposal, 1) for _ in range(4))
+            )
+            await asyncio.sleep(0.05)
+            assert fetch_calls == [("node1", 1)]
+
+            gate.set()
+            await services["node2"].wait_idle()
+            assert 1 not in adapter._inflight_proposal_heights
+
+            # Once completed, a subsequent request for the same height may run again.
+            adapter.request_proposal(1)
+            await services["node2"].wait_idle()
+            assert fetch_calls == [("node1", 1), ("node1", 1)]
+        finally:
+            for svc in services.values():
+                await svc.aclose()
+            for tr in transports.values():
+                await tr.aclose()
+
+    asyncio.run(_run())

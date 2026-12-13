@@ -69,7 +69,7 @@ class ConsensusPeerIngress:
             try:
                 res = self.engine.on_proposal(
                     proposal.model_dump(),
-                    peer_id=proposal.sender_id,
+                    peer_id=None,
                 )
             except ConsensusError as exc:
                 raise _to_peer_error(exc) from exc
@@ -81,7 +81,7 @@ class ConsensusPeerIngress:
                 res = self.engine.on_vote(
                     vote.model_dump(),
                     expected_phase=expected_phase,
-                    peer_id=vote.sender_id,
+                    peer_id=None,
                 )
             except ConsensusError as exc:
                 raise _to_peer_error(exc) from exc
@@ -92,7 +92,7 @@ class ConsensusPeerIngress:
             try:
                 res = self.engine.on_finalized(
                     finalized.model_dump(),
-                    peer_id=finalized.proposal.sender_id,
+                    peer_id=None,
                 )
             except ConsensusError as exc:
                 raise _to_peer_error(exc) from exc
