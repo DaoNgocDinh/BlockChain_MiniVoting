@@ -48,6 +48,15 @@ from src.api.schemas import (
     Vote,
 )
 from src.network.config import NodeConfig, load_cluster_config
+from src.network.peer_ingress import PeerIngressError, PeerIngressHandler, PeerIngressResponse
+from src.network.transport import HttpPeerTransport, MessageKind
+from src.storage.errors import (
+    StorageBusyError,
+    StorageConflictError,
+    StorageNotFoundError,
+    StorageUnavailableError,
+)
+from src.storage.repository import NodeStorage
 
 _UNSIGNED_ASCII_DECIMAL_RE = re.compile(r"^[0-9]+$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -96,14 +105,18 @@ def _error_json_response(
     code: str,
     message: str,
     fields: list[dict[str, str]] | None = None,
+    retry_after_s: int | None = None,
 ) -> JSONResponse:
     detail: dict[str, Any] = {"code": code, "message": message}
     if fields is not None:
         detail["fields"] = fields
+    headers = {"Cache-Control": "no-store"}
+    if retry_after_s is not None:
+        headers["Retry-After"] = str(retry_after_s)
     return JSONResponse(
         status_code=status_code,
         content={"detail": detail},
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
 
 
@@ -461,6 +474,10 @@ def _dep_blocks_pagination(request: Request) -> tuple[int, int]:
 def create_app(
     node_id: str | None = None,
     config_path: Path | str | None = None,
+    *,
+    storage: NodeStorage | None = None,
+    peer_ingress: PeerIngressHandler | None = None,
+    transport: HttpPeerTransport | None = None,
 ) -> FastAPI:
     """Create and configure a MiniVoting FastAPI instance for a specific validator node."""
     cluster_config = load_cluster_config(config_path)
@@ -477,8 +494,7 @@ def create_app(
         version="0.1.0",
         description=(
             "Four-validator PBFT-inspired blockchain node API aligned with MiniVoting v1. "
-            "Scaffold phase: Consensus and persistent ledger endpoints return 503 "
-            "CONSENSUS_NOT_READY until W2/W3 integration."
+            "Unwired consensus/ledger endpoints return 503 CONSENSUS_NOT_READY."
         ),
     )
     app.add_middleware(MiniVotingWireGuardMiddleware)
@@ -486,6 +502,9 @@ def create_app(
     app.state.cluster_config = cluster_config
     app.state.node_config = node_config
     app.state.node_id = identity
+    app.state.storage = storage
+    app.state.peer_ingress = peer_ingress
+    app.state.transport = transport
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
@@ -505,6 +524,70 @@ def create_app(
             "Request validation failed.",
             fields=fields,
         )
+
+    @app.exception_handler(StorageBusyError)
+    async def storage_busy_handler(_request: Request, exc: StorageBusyError) -> JSONResponse:
+        return _error_json_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            exc.code,
+            exc.message,
+            retry_after_s=2,
+        )
+
+    @app.exception_handler(StorageUnavailableError)
+    async def storage_unavailable_handler(
+        _request: Request, exc: StorageUnavailableError
+    ) -> JSONResponse:
+        return _error_json_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            exc.code,
+            exc.message,
+        )
+
+    @app.exception_handler(StorageNotFoundError)
+    async def storage_not_found_handler(
+        _request: Request, exc: StorageNotFoundError
+    ) -> JSONResponse:
+        http_status = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if exc.code == "CONSENSUS_NOT_READY"
+            else status.HTTP_404_NOT_FOUND
+        )
+        return _error_json_response(http_status, exc.code, exc.message)
+
+    @app.exception_handler(StorageConflictError)
+    async def storage_conflict_handler(
+        _request: Request, exc: StorageConflictError
+    ) -> JSONResponse:
+        return _error_json_response(status.HTTP_409_CONFLICT, exc.code, exc.message)
+
+    @app.exception_handler(PeerIngressError)
+    async def peer_ingress_error_handler(_request: Request, exc: PeerIngressError) -> JSONResponse:
+        return _error_json_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            retry_after_s=exc.retry_after_s,
+        )
+
+    def _peer_json_response(result: PeerIngressResponse) -> JSONResponse:
+        return JSONResponse(
+            status_code=result.status_code,
+            content=result.receipt.model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def _record_inbound_peer(kind: MessageKind, msg: Any) -> None:
+        if transport is not None:
+            raw_len = len(
+                json.dumps(
+                    msg.model_dump(),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                ).encode("utf-8")
+            )
+            transport.record_received(kind, raw_len)
 
     not_ready_exception = HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -591,9 +674,28 @@ def create_app(
         summary="Query Transaction Status",
         tags=["Ledger"],
     )
-    def get_transaction(tx_id: str = Depends(_dep_tx_id)) -> None:
+    def get_transaction(tx_id: str = Depends(_dep_tx_id)) -> TxLookup:
         """Query local status (pending/proposed/committed/rejected/local-unknown)."""
-        raise not_ready_exception
+        if storage is None:
+            raise not_ready_exception
+        committed = storage.get_committed_transaction(tx_id)
+        if committed is not None:
+            return TxLookup(
+                tx_id=tx_id,
+                status="committed",
+                observed_node_id=identity,  # type: ignore[arg-type]
+                height=committed.height,
+                block_hash=committed.block_hash,
+                reason=None,
+            )
+        return TxLookup(
+            tx_id=tx_id,
+            status="local-unknown",
+            observed_node_id=identity,  # type: ignore[arg-type]
+            height=None,
+            block_hash=None,
+            reason=None,
+        )
 
     @app.get(
         "/accounts/{address}",
@@ -602,9 +704,11 @@ def create_app(
         summary="Query Committed Account State",
         tags=["Ledger"],
     )
-    def get_account(address: str = Depends(_dep_address)) -> None:
+    def get_account(address: str = Depends(_dep_address)) -> AccountView:
         """Query committed account balance and nonce snapshot."""
-        raise not_ready_exception
+        if storage is None:
+            raise not_ready_exception
+        return storage.get_account_view(address)
 
     @app.get(
         "/blocks",
@@ -613,9 +717,12 @@ def create_app(
         summary="List Committed Blocks",
         tags=["Ledger"],
     )
-    def list_blocks(_pagination: tuple[int, int] = Depends(_dep_blocks_pagination)) -> None:
+    def list_blocks(pagination: tuple[int, int] = Depends(_dep_blocks_pagination)) -> BlockPage:
         """Paginated list of committed blocks in ascending height order."""
-        raise not_ready_exception
+        if storage is None:
+            raise not_ready_exception
+        from_height, limit = pagination
+        return storage.list_block_summaries(from_height=from_height, limit=limit)
 
     @app.get(
         "/blocks/{height}",
@@ -628,9 +735,20 @@ def create_app(
         summary="Get Block Record by Height",
         tags=["Ledger"],
     )
-    def get_block(height: int = Depends(_dep_block_height_path)) -> None:
+    def get_block(height: int = Depends(_dep_block_height_path)) -> BlockRecord:
         """Return GenesisRecord at height 0 or FinalizedBlock at positive height."""
-        raise not_ready_exception
+        if storage is None:
+            raise not_ready_exception
+        record = storage.get_block_record(height)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "BLOCK_NOT_FOUND",
+                    "message": f"Block at height {height} not found in local ledger.",
+                },
+            )
+        return record
 
     # -------------------------------------------------------------------------
     # Consensus Pull & Inspection Endpoints
@@ -648,9 +766,20 @@ def create_app(
         summary="Fetch Stored Proposal for Height",
         tags=["Consensus"],
     )
-    def get_consensus_proposal(height: int = Depends(_dep_consensus_height_query)) -> None:
+    def get_consensus_proposal(height: int = Depends(_dep_consensus_height_query)) -> Proposal:
         """Pull verified proposal stored for a round or committed block."""
-        raise not_ready_exception
+        if storage is None:
+            raise not_ready_exception
+        proposal = storage.get_proposal(height)
+        if proposal is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "PROPOSAL_NOT_FOUND",
+                    "message": f"Proposal at height {height} not found.",
+                },
+            )
+        return proposal
 
     @app.get(
         "/consensus/status",
@@ -701,15 +830,19 @@ def create_app(
         summary="Receive Block Proposal from Leader",
         tags=["Peer Wire"],
     )
-    def receive_propose(msg: Proposal) -> None:
+    def receive_propose(msg: Proposal) -> JSONResponse:
         """Receive leader block proposal."""
-        raise not_ready_exception
+        if peer_ingress is None:
+            raise not_ready_exception
+        _record_inbound_peer("propose", msg)
+        return _peer_json_response(peer_ingress.handle_propose(msg))
 
     @app.post(
         "/peer/prepare",
         response_model=PeerReceipt,
         status_code=status.HTTP_200_OK,
         responses={
+            202: {"model": PeerReceipt},
             400: {"model": ErrorResponse},
             409: {"model": ErrorResponse},
             413: {"model": ErrorResponse},
@@ -721,15 +854,19 @@ def create_app(
         summary="Receive PREPARE Vote",
         tags=["Peer Wire"],
     )
-    def receive_prepare(msg: Vote) -> None:
+    def receive_prepare(msg: Vote) -> JSONResponse:
         """Receive PREPARE vote from peer validator."""
-        raise not_ready_exception
+        if peer_ingress is None:
+            raise not_ready_exception
+        _record_inbound_peer("prepare", msg)
+        return _peer_json_response(peer_ingress.handle_vote(msg, expected_phase="PREPARE"))
 
     @app.post(
         "/peer/commit",
         response_model=PeerReceipt,
         status_code=status.HTTP_200_OK,
         responses={
+            202: {"model": PeerReceipt},
             400: {"model": ErrorResponse},
             409: {"model": ErrorResponse},
             413: {"model": ErrorResponse},
@@ -741,15 +878,19 @@ def create_app(
         summary="Receive COMMIT Vote",
         tags=["Peer Wire"],
     )
-    def receive_commit(msg: Vote) -> None:
+    def receive_commit(msg: Vote) -> JSONResponse:
         """Receive COMMIT vote from peer validator."""
-        raise not_ready_exception
+        if peer_ingress is None:
+            raise not_ready_exception
+        _record_inbound_peer("commit", msg)
+        return _peer_json_response(peer_ingress.handle_vote(msg, expected_phase="COMMIT"))
 
     @app.post(
         "/peer/finalized",
         response_model=PeerReceipt,
         status_code=status.HTTP_200_OK,
         responses={
+            202: {"model": PeerReceipt},
             400: {"model": ErrorResponse},
             409: {"model": ErrorResponse},
             413: {"model": ErrorResponse},
@@ -760,9 +901,12 @@ def create_app(
         summary="Receive Finalized Block & Commit Certificate",
         tags=["Peer Wire"],
     )
-    def receive_finalized(msg: FinalizedBlock) -> None:
+    def receive_finalized(msg: FinalizedBlock) -> JSONResponse:
         """Receive finalized block with CommitCertificate for fast-path or sync."""
-        raise not_ready_exception
+        if peer_ingress is None:
+            raise not_ready_exception
+        _record_inbound_peer("finalized", msg)
+        return _peer_json_response(peer_ingress.handle_finalized(msg))
 
     return app
 
