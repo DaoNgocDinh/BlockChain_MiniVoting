@@ -21,7 +21,8 @@ if (Test-Path -LiteralPath $pidsFile) {
 Write-Host "=== KIỂM TRA TRẠNG THÁI 4 NODE MINIVOTING ===" -ForegroundColor Cyan
 
 $statusList = foreach ($node in $configuration.nodes) {
-    $url = "http://$($node.host):$($node.port)/health"
+    $healthUrl = "http://$($node.host):$($node.port)/health"
+    $statusUrl = "http://$($node.host):$($node.port)/status"
     $entry = if ($entriesMap.ContainsKey($node.id)) { $entriesMap[$node.id] } else { $null }
     $pidVal = if ($null -ne $entry) { $entry.pid } else { "N/A" }
 
@@ -44,10 +45,26 @@ $statusList = foreach ($node in $configuration.nodes) {
 
     $healthStatus = "OFFLINE"
     $consensusReady = "N/A"
+    $committedHeight = "-"
+    $consensusState = "-"
+    $syncState = "-"
+    $tipShort = "-"
+
     try {
-        $resp = Invoke-RestMethod -Uri $url -Method Get -TimeoutSec 1 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 1 -ErrorAction Stop
         $healthStatus = "ONLINE (200)"
         $consensusReady = $resp.consensus_ready
+        try {
+            $st = Invoke-RestMethod -Uri $statusUrl -Method Get -TimeoutSec 1 -ErrorAction Stop
+            $committedHeight = $st.committed_height
+            $consensusState = $st.consensus_state
+            $syncState = $st.sync_state
+            if ($st.tip_hash) {
+                $tipShort = ([string]$st.tip_hash).Substring(0, [Math]::Min(12, ([string]$st.tip_hash).Length))
+            }
+        } catch {
+            $consensusState = "503"
+        }
     } catch {
         $healthStatus = "OFFLINE / KHÔNG KẾT NỐI"
     }
@@ -58,7 +75,11 @@ $statusList = foreach ($node in $configuration.nodes) {
         PID            = $pidVal
         Process        = $procAlive
         Health         = $healthStatus
-        ConsensusReady = $consensusReady
+        Ready          = $consensusReady
+        Height         = $committedHeight
+        ConsensusState = $consensusState
+        Sync           = $syncState
+        TipHash        = $tipShort
     }
 }
 

@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,8 @@ from src.storage.types import (
     RecoveryState,
     TxIndexRecord,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 def _now_ms() -> int:
@@ -101,8 +104,16 @@ class NodeStorage:
         self.db_path = Path(db_path).resolve()
         self.chain_id = chain_id
         self.busy_timeout_ms = busy_timeout_ms
+        self._commit_listeners: list[Callable[[FinalizedBlock, ApplyResult], None]] = []
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+
+    def register_commit_listener(
+        self,
+        listener: Callable[[FinalizedBlock, ApplyResult], None],
+    ) -> None:
+        """Register a callback invoked strictly after a new block commits to SQLite."""
+        self._commit_listeners.append(listener)
 
     def _open_connection(self, *, write: bool) -> sqlite3.Connection:
         conn: sqlite3.Connection | None = None
@@ -1240,9 +1251,22 @@ class NodeStorage:
                     f"{header.height}: {err_msg}",
                 ) from exc
 
-            return ApplyResult(
+            applied_result = ApplyResult(
                 status="APPLIED",
                 committed_height=header.height,
                 tip_hash=block.block_hash,
                 block_hash=block.block_hash,
             )
+
+        # Fire post-commit listeners strictly outside the SQLite write transaction.
+        for listener in list(self._commit_listeners):
+            try:
+                listener(finalized, applied_result)
+            except Exception:
+                _logger.exception(
+                    "Post-commit listener failed for height=%d block_hash=%s",
+                    applied_result.committed_height,
+                    applied_result.block_hash,
+                )
+
+        return applied_result

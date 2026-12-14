@@ -12,9 +12,12 @@ CONSENSUS_NOT_READY until W2/W3 integration.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -24,6 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from src.api.runtime import ApiRuntimeError, NodeRuntime
 from src.api.schemas import (
     DEFAULT_BLOCK_PAGE_LIMIT,
     MAX_BLOCK_PAGE_LIMIT,
@@ -38,6 +42,7 @@ from src.api.schemas import (
     FinalizedBlock,
     HealthResponse,
     Metrics,
+    NodeId,
     NodeStatus,
     PeerReceipt,
     Proposal,
@@ -47,6 +52,7 @@ from src.api.schemas import (
     TxSubmission,
     Vote,
 )
+from src.consensus.errors import ConsensusError
 from src.network.config import NodeConfig, load_cluster_config
 from src.network.peer_ingress import PeerIngressError, PeerIngressHandler, PeerIngressResponse
 from src.network.transport import HttpPeerTransport, MessageKind
@@ -408,6 +414,7 @@ class MiniVotingWireGuardMiddleware:
                 await resp(scope, receive, send)
                 return
 
+            scope.setdefault("state", {})["raw_body_len"] = len(body_bytes)
             body_sent = False
 
             async def replay_receive() -> Message:
@@ -471,6 +478,10 @@ def _dep_blocks_pagination(request: Request) -> tuple[int, int]:
     return from_height, limit
 
 
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def create_app(
     node_id: str | None = None,
     config_path: Path | str | None = None,
@@ -478,16 +489,54 @@ def create_app(
     storage: NodeStorage | None = None,
     peer_ingress: PeerIngressHandler | None = None,
     transport: HttpPeerTransport | None = None,
+    runtime: NodeRuntime | None = None,
+    live_mode: bool | None = None,
+    genesis_path: Path | str | None = None,
+    key_path: Path | str | None = None,
 ) -> FastAPI:
     """Create and configure a MiniVoting FastAPI instance for a specific validator node."""
-    cluster_config = load_cluster_config(config_path)
+    effective_config_path = config_path or os.environ.get("MINIVOTING_CONFIG_PATH") or None
+    cluster_config = load_cluster_config(effective_config_path)
 
     identity = node_id or os.environ.get("NODE_ID", "node1")
     if identity not in cluster_config.nodes:
         valid_nodes = ", ".join(sorted(cluster_config.nodes.keys()))
         raise ValueError(f"NODE_ID must be {valid_nodes}")
 
+    active_runtime = runtime
+    if active_runtime is None:
+        should_enable_live = _env_truthy("MINIVOTING_LIVE_MODE") if live_mode is None else live_mode
+        if should_enable_live:
+            effective_genesis = genesis_path or os.environ.get("MINIVOTING_GENESIS_PATH") or None
+            effective_key = key_path or os.environ.get("MINIVOTING_KEY_PATH") or None
+            active_runtime = NodeRuntime.from_files(
+                node_id=identity,  # type: ignore[arg-type]
+                config_path=effective_config_path,
+                genesis_path=effective_genesis,
+                key_path=effective_key,
+            )
+
+    if active_runtime is not None:
+        cluster_config = active_runtime.cluster_config
+        identity = active_runtime.node_id
+        storage = active_runtime.storage
+        peer_ingress = active_runtime.consensus.ingress
+        transport = active_runtime.transport
+
     node_config: NodeConfig = cluster_config.get_node(identity)
+
+    lifespan_ctx = None
+    if active_runtime is not None:
+
+        @asynccontextmanager
+        async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+            active_runtime.start(asyncio.get_running_loop())
+            try:
+                yield
+            finally:
+                await active_runtime.aclose()
+
+        lifespan_ctx = _lifespan
 
     app = FastAPI(
         title=f"MiniVoting Node - {identity}",
@@ -496,20 +545,29 @@ def create_app(
             "Four-validator PBFT-inspired blockchain node API aligned with MiniVoting v1. "
             "Unwired consensus/ledger endpoints return 503 CONSENSUS_NOT_READY."
         ),
+        lifespan=lifespan_ctx,
     )
     app.add_middleware(MiniVotingWireGuardMiddleware)
 
     app.state.cluster_config = cluster_config
     app.state.node_config = node_config
     app.state.node_id = identity
+    app.state.runtime = active_runtime
     app.state.storage = storage
     app.state.peer_ingress = peer_ingress
     app.state.transport = transport
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        if (
+            active_runtime is not None
+            and request.method.upper() == "POST"
+            and request.url.path == "/transactions"
+        ):
+            active_runtime.tx_counters.record_submitted()
+            active_runtime.tx_counters.record_rejected()
         fields: list[dict[str, str]] = []
         for err in exc.errors():
             loc = err.get("loc", ())
@@ -523,6 +581,25 @@ def create_app(
             "INVALID_REQUEST",
             "Request validation failed.",
             fields=fields,
+        )
+
+    @app.exception_handler(ApiRuntimeError)
+    async def api_runtime_error_handler(_request: Request, exc: ApiRuntimeError) -> JSONResponse:
+        return _error_json_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            retry_after_s=exc.retry_after_s,
+        )
+
+    @app.exception_handler(ConsensusError)
+    async def consensus_error_handler(_request: Request, exc: ConsensusError) -> JSONResponse:
+        retry_after = 2 if (exc.status_code == 429 or exc.code == "STORAGE_BUSY") else None
+        return _error_json_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            retry_after_s=retry_after,
         )
 
     @app.exception_handler(StorageBusyError)
@@ -577,16 +654,18 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    def _record_inbound_peer(kind: MessageKind, msg: Any) -> None:
+    def _record_inbound_peer(kind: MessageKind, msg: Any, request: Request) -> None:
         if transport is not None:
-            raw_len = len(
-                json.dumps(
-                    msg.model_dump(),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=True,
-                ).encode("utf-8")
-            )
+            raw_len = getattr(request.state, "raw_body_len", None)
+            if not isinstance(raw_len, int):
+                raw_len = len(
+                    json.dumps(
+                        msg.model_dump(),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=True,
+                    ).encode("utf-8")
+                )
             transport.record_received(kind, raw_len)
 
     not_ready_exception = HTTPException(
@@ -612,6 +691,8 @@ def create_app(
 
         A responding process does NOT indicate consensus quorum or ledger synchronization.
         """
+        if active_runtime is not None:
+            return active_runtime.get_health()
         return HealthResponse(
             status="ok",
             node_id=identity,  # type: ignore[arg-type]
@@ -625,9 +706,11 @@ def create_app(
         summary="Consensus & Ledger Status",
         tags=["Observability"],
     )
-    def get_status() -> None:
+    def get_status() -> NodeStatus:
         """Returns current consensus state, tip hash, and sync state."""
-        raise not_ready_exception
+        if active_runtime is None:
+            raise not_ready_exception
+        return active_runtime.get_status()
 
     @app.get(
         "/metrics",
@@ -636,9 +719,11 @@ def create_app(
         summary="Node Metrics",
         tags=["Observability"],
     )
-    def get_metrics() -> None:
+    def get_metrics() -> Metrics:
         """Returns per-process transaction and peer transport counters."""
-        raise not_ready_exception
+        if active_runtime is None:
+            raise not_ready_exception
+        return active_runtime.get_metrics()
 
     # -------------------------------------------------------------------------
     # Client & Ledger Endpoints
@@ -649,6 +734,7 @@ def create_app(
         response_model=TxSubmission,
         status_code=status.HTTP_202_ACCEPTED,
         responses={
+            200: {"model": TxSubmission},
             400: {"model": ErrorResponse},
             409: {"model": ErrorResponse},
             413: {"model": ErrorResponse},
@@ -660,12 +746,20 @@ def create_app(
         summary="Submit Signed Transaction",
         tags=["Ledger"],
     )
-    def submit_transaction(payload: Transaction) -> None:
+    def submit_transaction(payload: Transaction) -> JSONResponse:
         """Submit signed transaction to local mempool.
 
         202 Accepted means queued locally, NOT yet committed.
+        200 OK is returned when an identical valid tx_id is already committed.
         """
-        raise not_ready_exception
+        if active_runtime is None:
+            raise not_ready_exception
+        http_status, submission = active_runtime.submit_transaction(payload)
+        return JSONResponse(
+            status_code=http_status,
+            content=submission.model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get(
         "/transactions/{tx_id}",
@@ -676,6 +770,8 @@ def create_app(
     )
     def get_transaction(tx_id: str = Depends(_dep_tx_id)) -> TxLookup:
         """Query local status (pending/proposed/committed/rejected/local-unknown)."""
+        if active_runtime is not None:
+            return active_runtime.lookup_transaction(tx_id)
         if storage is None:
             raise not_ready_exception
         committed = storage.get_committed_transaction(tx_id)
@@ -792,9 +888,20 @@ def create_app(
         summary="Probe Peer Round Status",
         tags=["Consensus"],
     )
-    def get_consensus_status(height: int = Depends(_dep_consensus_height_query)) -> None:
+    def get_consensus_status(height: int = Depends(_dep_consensus_height_query)) -> RoundStatus:
         """Pull round status for slow probing when STALLED."""
-        raise not_ready_exception
+        if active_runtime is None:
+            raise not_ready_exception
+        round_status = active_runtime.get_round_status(height)
+        if round_status is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "ROUND_NOT_FOUND",
+                    "message": f"Consensus round at height {height} not found.",
+                },
+            )
+        return round_status
 
     @app.get(
         "/consensus/{height}",
@@ -807,9 +914,20 @@ def create_app(
         summary="Inspect Consensus View for Height",
         tags=["Consensus"],
     )
-    def get_consensus_view(height: int = Depends(_dep_consensus_height_path)) -> None:
+    def get_consensus_view(height: int = Depends(_dep_consensus_height_path)) -> ConsensusView:
         """Return round status, proposal, voter IDs, certificate, and vote events."""
-        raise not_ready_exception
+        if active_runtime is None:
+            raise not_ready_exception
+        view = active_runtime.get_consensus_view(height)
+        if view is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "ROUND_NOT_FOUND",
+                    "message": f"Consensus view at height {height} not found.",
+                },
+            )
+        return view
 
     # -------------------------------------------------------------------------
     # Peer Wire Consensus Endpoints
@@ -830,11 +948,11 @@ def create_app(
         summary="Receive Block Proposal from Leader",
         tags=["Peer Wire"],
     )
-    def receive_propose(msg: Proposal) -> JSONResponse:
+    def receive_propose(msg: Proposal, request: Request) -> JSONResponse:
         """Receive leader block proposal."""
         if peer_ingress is None:
             raise not_ready_exception
-        _record_inbound_peer("propose", msg)
+        _record_inbound_peer("propose", msg, request)
         return _peer_json_response(peer_ingress.handle_propose(msg))
 
     @app.post(
@@ -854,11 +972,11 @@ def create_app(
         summary="Receive PREPARE Vote",
         tags=["Peer Wire"],
     )
-    def receive_prepare(msg: Vote) -> JSONResponse:
+    def receive_prepare(msg: Vote, request: Request) -> JSONResponse:
         """Receive PREPARE vote from peer validator."""
         if peer_ingress is None:
             raise not_ready_exception
-        _record_inbound_peer("prepare", msg)
+        _record_inbound_peer("prepare", msg, request)
         return _peer_json_response(peer_ingress.handle_vote(msg, expected_phase="PREPARE"))
 
     @app.post(
@@ -878,11 +996,11 @@ def create_app(
         summary="Receive COMMIT Vote",
         tags=["Peer Wire"],
     )
-    def receive_commit(msg: Vote) -> JSONResponse:
+    def receive_commit(msg: Vote, request: Request) -> JSONResponse:
         """Receive COMMIT vote from peer validator."""
         if peer_ingress is None:
             raise not_ready_exception
-        _record_inbound_peer("commit", msg)
+        _record_inbound_peer("commit", msg, request)
         return _peer_json_response(peer_ingress.handle_vote(msg, expected_phase="COMMIT"))
 
     @app.post(
@@ -901,14 +1019,31 @@ def create_app(
         summary="Receive Finalized Block & Commit Certificate",
         tags=["Peer Wire"],
     )
-    def receive_finalized(msg: FinalizedBlock) -> JSONResponse:
+    def receive_finalized(msg: FinalizedBlock, request: Request) -> JSONResponse:
         """Receive finalized block with CommitCertificate for fast-path or sync."""
         if peer_ingress is None:
             raise not_ready_exception
-        _record_inbound_peer("finalized", msg)
+        _record_inbound_peer("finalized", msg, request)
         return _peer_json_response(peer_ingress.handle_finalized(msg))
 
     return app
+
+
+def create_live_app(
+    node_id: NodeId | None = None,
+    config_path: Path | str | None = None,
+    *,
+    genesis_path: Path | str | None = None,
+    key_path: Path | str | None = None,
+) -> FastAPI:
+    """Create a fully wired live validator FastAPI application backed by disk genesis/keys."""
+    return create_app(
+        node_id=node_id,
+        config_path=config_path,
+        live_mode=True,
+        genesis_path=genesis_path,
+        key_path=key_path,
+    )
 
 
 app = create_app()
