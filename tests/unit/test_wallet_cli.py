@@ -253,3 +253,18 @@ def test_send_handles_api_rejection_and_blocks_non_loopback_http(
     )
     assert bad_url == 2
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "INSECURE_URL"
+
+
+def test_bounded_http_response_reader_enforces_size_limit() -> None:
+    import io
+
+    from src.core.primitives import ValidationError
+    from src.core.wallet_cli import MAX_HTTP_RESPONSE_BYTES, _read_bounded_response
+
+    ok_payload = b"a" * MAX_HTTP_RESPONSE_BYTES
+    assert _read_bounded_response(io.BytesIO(ok_payload)) == ok_payload
+
+    oversized = b"a" * (MAX_HTTP_RESPONSE_BYTES + 1)
+    with pytest.raises(ValidationError) as exc:
+        _read_bounded_response(io.BytesIO(oversized))
+    assert exc.value.code == "RESPONSE_TOO_LARGE"
