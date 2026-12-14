@@ -7,20 +7,23 @@ all behavior stays deterministic and testable without reading the system clock.
 """
 
 from collections import OrderedDict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Container, Mapping
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any, Literal
 
-from src.core.canonical import canonical_bytes
-from src.core.execution import ChainContext, LedgerSnapshot, execute_block, verify_transaction
-from src.core.primitives import ValidationError
+from src.core.execution import (
+    ChainContext,
+    LedgerSnapshot,
+    build_block,
+    execute_block,
+    verify_transaction,
+)
+from src.core.primitives import ValidationError, check_uint
 
 MAX_MEMPOOL_SIZE = 1024
 DEFAULT_TTL_S = 300.0
 MAX_REJECTED_HISTORY = 1024
-# Fixed conservative overhead for BlockHeader + block_hash + JSON wrapper bytes.
-_BLOCK_ENVELOPE_OVERHEAD_BYTES = 512
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,7 @@ class Mempool:
         snapshot: LedgerSnapshot,
         context: ChainContext,
         *,
-        committed_tx_ids: Collection[str] = (),
+        committed_tx_ids: Container[str] = (),
         now_s: float = 0.0,
     ) -> AdmissionResult:
         """Validate and admit a signed transaction without mutating committed state."""
@@ -143,16 +146,22 @@ class Mempool:
         context: ChainContext,
         *,
         max_count: int | None = None,
+        timestamp_ms: int = 0,
         now_s: float = 0.0,
     ) -> list[dict[str, Any]]:
-        """Select a deterministic, executable batch of pending transactions for a proposal."""
+        """Select a deterministic batch guaranteed to fit a full canonical Block.
+
+        Measures exact canonical Block bytes via build_block() using the actual
+        snapshot height, chain_id and proposal timestamp_ms rather than a fixed
+        header overhead estimate.
+        """
+        checked_ts = check_uint(timestamp_ms, "timestamp_ms")
         limit = context.max_transactions_per_block
         if max_count is not None:
             limit = min(limit, max_count)
         if limit <= 0:
             return []
 
-        byte_budget = max(0, context.max_block_bytes - _BLOCK_ENVELOPE_OVERHEAD_BYTES)
         with self._lock:
             self._prune_expired(now_s)
             candidates = sorted(
@@ -161,20 +170,15 @@ class Mempool:
             )
 
         selected: list[dict[str, Any]] = []
-        used_bytes = 0
         for tx in candidates:
             if len(selected) >= limit:
                 break
-            tx_size = len(canonical_bytes(tx)) + 1
-            if used_bytes + tx_size > byte_budget:
-                continue
             trial = [*selected, tx]
             try:
-                execute_block(snapshot, trial, context)
+                build_block(snapshot, trial, context, timestamp_ms=checked_ts)
             except ValidationError:
                 continue
             selected.append(dict(tx))
-            used_bytes += tx_size
         return selected
 
     def reconcile_committed(

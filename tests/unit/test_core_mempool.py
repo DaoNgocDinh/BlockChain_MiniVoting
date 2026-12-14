@@ -150,3 +150,85 @@ def test_reconcile_evicts_conflicting_pending_tx_with_reason(chain):
     evicted = pool.reconcile_committed(after, chain.context, result.tx_ids, now_s=5.0)
     assert evicted == [tx_local["tx_id"]]
     assert pool.lookup(tx_local["tx_id"], now_s=5.0) == ("rejected", "NONCE_CONFLICT")
+
+
+@pytest.mark.parametrize(
+    ("chain_id", "committed_height", "timestamp_ms"),
+    [
+        # Long 64-char chain_id + 3-digit next height (100) + 13-digit timestamp_ms.
+        ("a" * 64, 99, TS),
+        # Short dev chain_id + 1-digit height (1) + 1-digit timestamp_ms (exact-fit case).
+        ("minivoting-dev", 0, 0),
+        # Large height & MAX_UINT timestamp_ms (16 digits).
+        ("c" * 32, 9999, 2**53 - 1),
+    ],
+)
+def test_select_for_proposal_matches_exact_canonical_block_byte_limit(
+    chain, chain_id: str, committed_height: int, timestamp_ms: int
+):
+    from dataclasses import replace
+
+    from src.core.canonical import canonical_bytes
+    from src.core.execution import ChainContext
+    from src.core.genesis import build_genesis
+    from src.core.signing import build_signed_transaction
+
+    record = build_genesis(
+        chain_id,
+        dict(chain.context.validators),
+        {chain.alice.address: 100, chain.bob.address: 50},
+    )
+    base_ctx = ChainContext.from_genesis_record(record)
+    snap = LedgerSnapshot.from_accounts(committed_height, "a" * 64, base_ctx.genesis["accounts"])
+    tx = build_signed_transaction(
+        chain.alice.private_key,
+        chain_id=chain_id,
+        recipient=chain.bob.address,
+        amount=20,
+        nonce=1,
+    )
+    full_block = build_block(snap, [tx], base_ctx, timestamp_ms=timestamp_ms)
+    exact_bytes = len(canonical_bytes(full_block))
+
+    # 1. Exact fit: max_block_bytes == exact_bytes MUST select the tx (no stall).
+    exact_ctx = replace(base_ctx, max_block_bytes=exact_bytes)
+    pool = Mempool()
+    pool.admit_transaction(tx, snap, exact_ctx, now_s=1.0)
+    selected = pool.select_for_proposal(snap, exact_ctx, timestamp_ms=timestamp_ms, now_s=2.0)
+    assert [item["tx_id"] for item in selected] == [tx["tx_id"]]
+    built = build_block(snap, selected, exact_ctx, timestamp_ms=timestamp_ms)
+    assert len(canonical_bytes(built)) == exact_bytes
+
+    # 2. One byte short: max_block_bytes == exact_bytes - 1 MUST NOT select tx.
+    tight_ctx = replace(base_ctx, max_block_bytes=exact_bytes - 1)
+    assert pool.select_for_proposal(snap, tight_ctx, timestamp_ms=timestamp_ms, now_s=2.0) == []
+
+
+def test_select_for_proposal_caps_multi_tx_batch_at_exact_block_byte_limit(chain):
+    from dataclasses import replace
+
+    from src.core.canonical import canonical_bytes
+
+    tx_alice = chain.tx(chain.alice, chain.carol, 10, 1)
+    tx_bob = chain.tx(chain.bob, chain.carol, 10, 1)
+    pool = Mempool()
+    pool.admit_transaction(tx_alice, chain.snapshot, chain.context, now_s=1.0)
+    pool.admit_transaction(tx_bob, chain.snapshot, chain.context, now_s=2.0)
+
+    ordered = sorted(
+        [tx_alice, tx_bob], key=lambda item: (item["sender"], item["nonce"], item["tx_id"])
+    )
+    one_tx_bytes = len(
+        canonical_bytes(build_block(chain.snapshot, [ordered[0]], chain.context, timestamp_ms=TS))
+    )
+    two_tx_bytes = len(
+        canonical_bytes(build_block(chain.snapshot, ordered, chain.context, timestamp_ms=TS))
+    )
+    assert two_tx_bytes > one_tx_bytes
+
+    # One byte below the 2-tx block size -> selects exactly 1 tx and builds validly.
+    cap_ctx = replace(chain.context, max_block_bytes=two_tx_bytes - 1)
+    selected = pool.select_for_proposal(chain.snapshot, cap_ctx, timestamp_ms=TS, now_s=3.0)
+    assert [item["tx_id"] for item in selected] == [ordered[0]["tx_id"]]
+    built = build_block(chain.snapshot, selected, cap_ctx, timestamp_ms=TS)
+    assert len(canonical_bytes(built)) == one_tx_bytes

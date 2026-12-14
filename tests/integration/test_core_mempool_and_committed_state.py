@@ -198,7 +198,7 @@ def test_t05_t11_mempool_proposer_consensus_cert_and_atomic_sqlite_commit(tmp_pa
     pool.admit_transaction(tx2, snap0, core_ctx, now_s=2.0)
 
     # Height 1: deterministic selection -> build_block -> 3/4 COMMIT -> atomic SQLite apply.
-    batch1 = pool.select_for_proposal(snap0, core_ctx, now_s=3.0)
+    batch1 = pool.select_for_proposal(snap0, core_ctx, timestamp_ms=TS_BASE, now_s=3.0)
     assert len(batch1) == 2
     block1 = build_block(snap0, batch1, core_ctx, timestamp_ms=TS_BASE)
     finalized1 = _sign_finalized_block(block1, env["validator_priv"], consensus_ctx)
@@ -237,7 +237,7 @@ def test_t05_t11_mempool_proposer_consensus_cert_and_atomic_sqlite_commit(tmp_pa
         carol_priv, chain_id=core_ctx.chain_id, recipient=bob_addr, amount=15, nonce=1
     )
     pool.admit_transaction(tx3, snap1, core_ctx, committed_tx_ids=committed_ids, now_s=6.0)
-    batch2 = pool.select_for_proposal(snap1, core_ctx, now_s=7.0)
+    batch2 = pool.select_for_proposal(snap1, core_ctx, timestamp_ms=TS_BASE + 1000, now_s=7.0)
     block2 = build_block(snap1, batch2, core_ctx, timestamp_ms=TS_BASE + 1000)
     finalized2 = _sign_finalized_block(block2, env["validator_priv"], consensus_ctx)
     status2, snap2 = _commit_block_to_storage(storage, finalized2, core_ctx)
