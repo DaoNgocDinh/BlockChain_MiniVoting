@@ -540,3 +540,130 @@ def test_t22_crash_after_persist_commit_dual_retransmits_for_lagging_peer(
             await cluster.aclose()
 
     asyncio.run(_run())
+
+
+def test_t22_schema_broken_sqlite_recovery_json_halts_node_safely(tmp_path: Path) -> None:
+    """T22/T26: Malformed/schema-broken recovery JSON in SQLite enters SAFETY_HALT (503)."""
+    validator_keys = {nid: f"{idx + 93:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{216:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-schema-corrupt",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-schema-corrupt",
+        sender_private_key_hex=sender_priv,
+        recipient="8" * 64,
+        amount=10,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2205)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.update({"node3", "node4"})
+            cluster.start_all(only=("node1", "node2"))
+
+            cluster.services["node1"].propose_transactions([tx1], timestamp_ms=8500)
+            await wait_until(
+                lambda: cluster.storages["node2"].get_own_signed_vote(1, "PREPARE") is not None
+            )
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            # Break StrictWireModel schema (short signature) in SQLite own_votes.vote_json.
+            db_path = cluster.cluster_config.get_node("node2").db_path
+            with sqlite3.connect(str(db_path)) as conn:
+                row = conn.execute(
+                    "SELECT vote_json FROM own_votes WHERE height = 1 AND phase = 'PREPARE'"
+                ).fetchone()
+                assert row is not None
+                broken_vote = json.loads(row[0])
+                broken_vote["signature"] = "abcd"
+                conn.execute(
+                    "UPDATE own_votes SET vote_json = ? WHERE height = 1 AND phase = 'PREPARE'",
+                    (json.dumps(broken_vote),),
+                )
+                conn.commit()
+
+            cluster.router.request_log.clear()
+            reopened = cluster.reopen_node("node2", start=False)
+            with pytest.raises(ConsensusError) as exc_info:
+                reopened.start(loop)
+            assert exc_info.value.code == "NODE_HALTED"
+            assert exc_info.value.status_code == 503
+            assert reopened.engine.state == ConsensusState.SAFETY_HALT
+            with pytest.raises(ConsensusError) as status_exc:
+                reopened.get_node_status()
+            assert status_exc.value.code == "NODE_HALTED"
+            assert not any(src == "node2" for src, _dst, _m, _p in cluster.router.request_log)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_tampered_leader_pending_proposal_halts_without_broadcasting(
+    tmp_path: Path,
+) -> None:
+    """T22/T26: Tampered leader pending_proposal payload halts on start without broadcasting."""
+    validator_keys = {nid: f"{idx + 97:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{217:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-pending-tamper",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-pending-tamper",
+        sender_private_key_hex=sender_priv,
+        recipient="9" * 64,
+        amount=15,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2206)
+        try:
+            loop = asyncio.get_running_loop()
+            svc1 = cluster.services["node1"]
+            snap0 = svc1.storage_adapter.load_snapshot()
+            block = build_v1_block(snap0, [tx1], svc1.context, timestamp_ms=8600)
+            proposal = make_signed_proposal(
+                context=svc1.context, block=block, private_key_hex=validator_keys["node1"]
+            )
+            svc1.storage_adapter.persist_leader_proposal(proposal, snap0)
+            await cluster.services["node1"].aclose()
+            await cluster.transports["node1"].aclose()
+
+            # Tamper transaction amount inside pending_proposals without changing header/block_hash.
+            db_path = cluster.cluster_config.get_node("node1").db_path
+            with sqlite3.connect(str(db_path)) as conn:
+                row = conn.execute(
+                    "SELECT proposal_json FROM pending_proposals WHERE height = 1"
+                ).fetchone()
+                assert row is not None
+                tampered_prop = json.loads(row[0])
+                tampered_prop["block"]["transactions"][0]["amount"] = 99
+                conn.execute(
+                    "UPDATE pending_proposals SET proposal_json = ? WHERE height = 1",
+                    (json.dumps(tampered_prop),),
+                )
+                conn.commit()
+
+            cluster.router.request_log.clear()
+            reopened = cluster.reopen_node("node1", start=False)
+            with pytest.raises(ConsensusError) as exc_info:
+                reopened.start(loop)
+            assert exc_info.value.code == "NODE_HALTED"
+            assert exc_info.value.status_code == 503
+            assert reopened.engine.state == ConsensusState.SAFETY_HALT
+            assert not any(src == "node1" for src, _dst, _m, _p in cluster.router.request_log)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())

@@ -1132,7 +1132,7 @@ def test_t22_crash_after_persist_commit_before_send_recovers_and_commits() -> No
 def test_t22_corrupted_recovery_vote_or_lock_halts_without_broadcasting() -> None:
     from src.consensus.engine import ConsensusEngine, validate_structural_block
 
-    for corrupt_mode in ("signature", "lock_hash"):
+    for corrupt_mode in ("signature", "lock_hash", "orphaned_follower_pending"):
         cluster = SimulationCluster(seed=221)
         storage2 = cluster.storages["node2"]
         snap0 = storage2.load_snapshot()
@@ -1152,15 +1152,17 @@ def test_t22_corrupted_recovery_vote_or_lock_halts_without_broadcasting() -> Non
             sender_id="node2",
             private_key_hex=cluster.private_keys["node2"],
         )
-        storage2.persist_prepare(proposal, own_prepare, snap0)
-
-        if corrupt_mode == "signature":
-            flipped = ("a" if own_prepare["signature"][0] != "a" else "b") + own_prepare[
-                "signature"
-            ][1:]
-            storage2.own_votes[(1, "PREPARE")]["signature"] = flipped
+        if corrupt_mode == "orphaned_follower_pending":
+            storage2.pending_proposals[1] = copy.deepcopy(proposal)
         else:
-            storage2.locks[1] = "f" * 64
+            storage2.persist_prepare(proposal, own_prepare, snap0)
+            if corrupt_mode == "signature":
+                flipped = ("a" if own_prepare["signature"][0] != "a" else "b") + own_prepare[
+                    "signature"
+                ][1:]
+                storage2.own_votes[(1, "PREPARE")]["signature"] = flipped
+            else:
+                storage2.locks[1] = "f" * 64
 
         restarted = ConsensusEngine(
             node_id="node2",

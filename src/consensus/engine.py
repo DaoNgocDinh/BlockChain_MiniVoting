@@ -131,23 +131,29 @@ class ConsensusEngine:
 
     def start(self) -> None:
         """Load durable recovery state and initialize the active consensus round."""
-        recovery = self.storage.load_recovery_state()
-        snap = recovery.snapshot
-        self.committed_height = snap.committed_height
-        self.target_height = snap.target_height
-        self.tip_hash = snap.tip_hash
-        self.locked_block_hash = recovery.locked_block_hash
         self.active_proposal = None
-        self.own_prepare_vote = recovery.own_prepare_vote
-        self.prepared_certificate = recovery.prepared_certificate
-        self.own_commit_vote = recovery.own_commit_vote
+        self.locked_block_hash = None
+        self.own_prepare_vote = None
+        self.prepared_certificate = None
+        self.own_commit_vote = None
         self._validated_execution = None
         self.retry_count = 0
         self.early_buffer.clear()
 
         try:
+            recovery = self.storage.load_recovery_state()
+            snap = recovery.snapshot
+            self.committed_height = snap.committed_height
+            self.target_height = snap.target_height
+            self.tip_hash = snap.tip_hash
+            self.locked_block_hash = recovery.locked_block_hash
+            self.own_prepare_vote = recovery.own_prepare_vote
+            self.prepared_certificate = recovery.prepared_certificate
+            self.own_commit_vote = recovery.own_commit_vote
             pending = self._validate_recovery_state(recovery)
         except ConsensusError as exc:
+            if exc.code == "STORAGE_BUSY":
+                raise
             self.state = ConsensusState.SAFETY_HALT
             raise ConsensusError(
                 "NODE_HALTED",
@@ -281,15 +287,20 @@ class ConsensusEngine:
                     "recovery own COMMIT does not match local node_id or proposal block_hash",
                 )
 
-        if recovery.own_prepare_vote is not None or recovery.own_commit_vote is not None:
-            try:
-                exec_res = self.block_validator(checked_pending["block"], snap, self.context)
-            except ConsensusError:
-                raise
-            except Exception as exc:
-                code = getattr(exc, "code", "INVALID_BLOCK")
-                raise ConsensusError(code, str(exc), status_code=422) from exc
-            self._validated_execution = (block_hash, snap.committed_height, exec_res)
+        if self.node_id != self.context.leader_id and recovery.own_prepare_vote is None:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                "follower recovery pending_proposal exists without own PREPARE vote",
+            )
+
+        try:
+            exec_res = self.block_validator(checked_pending["block"], snap, self.context)
+        except ConsensusError:
+            raise
+        except Exception as exc:
+            code = getattr(exc, "code", "INVALID_BLOCK")
+            raise ConsensusError(code, str(exc), status_code=422) from exc
+        self._validated_execution = (block_hash, snap.committed_height, exec_res)
 
         return checked_pending
 
