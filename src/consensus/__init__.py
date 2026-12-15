@@ -31,6 +31,7 @@ from src.consensus.types import (
     EquivocationEvidence,
     IngressResult,
     LedgerSnapshotView,
+    ProposalEquivocationEvidence,
     TimerToken,
     VoteEventRecord,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "InMemoryConsensusStorage",
     "IngressResult",
     "LedgerSnapshotView",
+    "ProposalEquivocationEvidence",
     "SqliteConsensusStorageAdapter",
     "SystemClock",
     "TimerToken",

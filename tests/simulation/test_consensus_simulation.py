@@ -971,3 +971,66 @@ def test_three_validators_recover_from_transient_storage_failure_via_timer() -> 
     eng.on_timer(TimerToken(height=1, view=0, kind="COMMIT", phase="COMMIT", attempt=0))
     assert eng.committed_height == 1
     assert eng.tip_hash == block["block_hash"]
+
+
+def test_t16_leader_equivocation_records_evidence_and_preserves_lock() -> None:
+    cluster = SimulationCluster(seed=160)
+    cluster.start_all()
+    leader_key = cluster.private_keys["node1"]
+
+    block_a = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+        timestamp_ms=1_763_784_000_001,
+    )
+    block_b = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=2,
+        timestamp_ms=1_763_784_000_002,
+    )
+    proposal_a = make_signed_proposal(
+        context=cluster.context, block=block_a, private_key_hex=leader_key
+    )
+    proposal_b = make_signed_proposal(
+        context=cluster.context, block=block_b, private_key_hex=leader_key
+    )
+
+    # Order A -> B on node2; reverse order B -> A on node3.
+    node2 = cluster.engines["node2"]
+    node3 = cluster.engines["node3"]
+    assert node2.on_proposal(proposal_a, peer_id="node1").outcome == "accepted"
+    with pytest.raises(ConsensusError) as exc2:
+        node2.on_proposal(proposal_b, peer_id="node1")
+    assert exc2.value.code == "PROPOSAL_CONFLICT"
+    assert node2.locked_block_hash == block_a["block_hash"]
+
+    assert node3.on_proposal(proposal_b, peer_id="node1").outcome == "accepted"
+    with pytest.raises(ConsensusError) as exc3:
+        node3.on_proposal(proposal_a, peer_id="node1")
+    assert exc3.value.code == "PROPOSAL_CONFLICT"
+    assert node3.locked_block_hash == block_b["block_hash"]
+
+    ev2 = node2.get_proposal_equivocations()
+    ev3 = node3.get_proposal_equivocations()
+    assert 1 in ev2 and 1 in ev3
+    assert ev2[1] == ev3[1]
+    assert {ev2[1].proposal_a["block_hash"], ev2[1].proposal_b["block_hash"]} == {
+        block_a["block_hash"],
+        block_b["block_hash"],
+    }
+    assert ev2[1].leader_id == "node1"
+
+    # Honest leader propose_block guard rejects conflicting proposal before signing/broadcasting.
+    node1 = cluster.engines["node1"]
+    node1.propose_block(block_a)
+    queue_before = len(cluster._queue)
+    with pytest.raises(ConsensusError) as exc1:
+        node1.propose_block(block_b)
+    assert exc1.value.code == "PROPOSAL_CONFLICT"
+    assert node1.locked_block_hash == block_a["block_hash"]
+    assert len(cluster._queue) == queue_before
+    assert cluster.storages["node1"].leader_proposals[1]["block_hash"] == block_a["block_hash"]

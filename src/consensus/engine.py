@@ -7,6 +7,7 @@ buffering, order-independent equivocation evidence collection, and timer-driven 
 
 from __future__ import annotations
 
+import copy
 import random
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -28,6 +29,7 @@ from src.consensus.types import (
     IngressResult,
     LedgerSnapshotView,
     Phase,
+    ProposalEquivocationEvidence,
     TimerToken,
     VoteEventOutcome,
     VoteEventRecord,
@@ -124,6 +126,7 @@ class ConsensusEngine:
         self._validated_execution: tuple[str, int, Any] | None = None
         self._event_seq = 0
         self._events: list[VoteEventRecord] = []
+        self.proposal_equivocations: dict[int, ProposalEquivocationEvidence] = {}
 
     def start(self) -> None:
         """Load durable recovery state and initialize the active consensus round."""
@@ -186,6 +189,24 @@ class ConsensusEngine:
             raise ConsensusError("INVALID_REQUEST", "leader private key is not configured")
 
         snap = self.storage.load_snapshot()
+        header = block.get("header") if isinstance(block, Mapping) else None
+        proposed_height = header.get("height") if isinstance(header, Mapping) else None
+        proposed_hash = block.get("block_hash") if isinstance(block, Mapping) else None
+        if proposed_height == self.target_height and isinstance(proposed_hash, str):
+            held_hash = (
+                self.locked_block_hash
+                if self.locked_block_hash is not None
+                else (
+                    self.active_proposal["block_hash"] if self.active_proposal is not None else None
+                )
+            )
+            if held_hash is not None and held_hash != proposed_hash:
+                raise ConsensusError(
+                    "PROPOSAL_CONFLICT",
+                    f"height {self.target_height} already holds proposal/lock {held_hash}",
+                    status_code=409,
+                )
+
         proposal = make_signed_proposal(
             context=self.context,
             block=block,
@@ -219,6 +240,7 @@ class ConsensusEngine:
         if self.active_proposal is not None:
             if self.active_proposal["block_hash"] == block_hash:
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
+            self._record_proposal_conflict(height, checked)
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 (
@@ -229,6 +251,7 @@ class ConsensusEngine:
             )
 
         if self.locked_block_hash is not None and self.locked_block_hash != block_hash:
+            self._record_proposal_conflict(height, checked)
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 f"height {height} is durably locked to {self.locked_block_hash}",
@@ -756,6 +779,27 @@ class ConsensusEngine:
 
     def get_events(self) -> list[VoteEventRecord]:
         return list(self._events)
+
+    def get_proposal_equivocations(self) -> dict[int, ProposalEquivocationEvidence]:
+        return dict(self.proposal_equivocations)
+
+    def _record_proposal_conflict(self, height: int, incoming: dict[str, Any]) -> None:
+        if height in self.proposal_equivocations:
+            return
+        existing = self.active_proposal or self.storage.get_proposal(height)
+        if existing is None or existing["block_hash"] == incoming["block_hash"]:
+            return
+        ordered = sorted(
+            (copy.deepcopy(dict(existing)), copy.deepcopy(dict(incoming))),
+            key=lambda item: (item["block_hash"], item["signature"]),
+        )
+        self.proposal_equivocations[height] = ProposalEquivocationEvidence(
+            height=height,
+            view=VIEW_FIXED,
+            leader_id=str(incoming["sender_id"]),
+            proposal_a=ordered[0],
+            proposal_b=ordered[1],
+        )
 
     def _init_vote_sets(self, block_hash: str) -> None:
         self.prepare_votes = VoteSet(
