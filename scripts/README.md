@@ -59,3 +59,10 @@ powershell -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
 - Không kill tiến trình chung theo tên `python`. Mọi thao tác dừng đều dựa trên PID được lưu tại `.run/nodes.json` kết hợp kiểm tra đường dẫn thực thi và command line.
 - 4 validator sở hữu 4 thư mục cơ sở dữ liệu (`data/node1/` .. `data/node4/`) và khóa riêng biệt (`keys/node1.key` .. `keys/node4.key`), tuyệt đối không chia sẻ bộ nhớ hoặc database.
 - Mỗi node chỉ bật chế độ đồng thuận thật khi `MINIVOTING_LIVE_MODE=1` và xác minh khớp `genesis_hash` + `chain_id` + public key validator trước khi mở cổng phục vụ.
+- Khi khởi động lại từ DB đã có dữ liệu, `NodeRuntime` tự động replay toàn bộ chuỗi block đã commit từ genesis, đối chiếu `state_hash`, `CommitCertificate` (quorum 3/4) và chỉ mục `committed_transactions` trước khi mở bỏ phiếu; nếu phát hiện sai lệch cục bộ (T26), node chuyển ngay sang `SAFETY_HALT` (`503 NODE_HALTED`, không ký/vote mù, giữ `GET /metrics` trả `200`).
+- Lớp tiêm lỗi mạng (`src/network/faults.py` — drop, delay, duplicate, partition) **mặc định tắt hoàn toàn (`enabled=False`)** trong vận hành thường và chỉ kích hoạt tường minh trong kiểm thử/thực nghiệm fault (hoặc khi đặt biến môi trường opt-in `MINIVOTING_FAULT_CONFIG` có `"enabled": true`).
+
+## Chạy bộ kiểm thử đồng bộ, phục hồi và tiêm lỗi (W4 — Issue #15)
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/fault/ -v
+```

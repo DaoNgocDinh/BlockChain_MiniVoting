@@ -16,7 +16,7 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -227,8 +227,18 @@ class MiniVotingWireGuardMiddleware:
       (422 INVALID_REQUEST).
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        on_tx_rejected: Callable[[], None] | None = None,
+    ) -> None:
         self.app = app
+        self._on_tx_rejected = on_tx_rejected
+
+    def _record_tx_early_rejection(self, path: str) -> None:
+        if path == "/transactions" and self._on_tx_rejected is not None:
+            self._on_tx_rejected()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -310,6 +320,7 @@ class MiniVotingWireGuardMiddleware:
                 invalid_fields = [
                     {"path": key, "reason": "Unexpected query parameter."} for key, _ in pairs
                 ]
+                self._record_tx_early_rejection(path)
                 resp = _error_json_response(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "INVALID_REQUEST",
@@ -323,6 +334,7 @@ class MiniVotingWireGuardMiddleware:
             if encoding_raw is not None:
                 encoding = encoding_raw.decode("latin-1").strip().lower()
                 if encoding and encoding != "identity":
+                    self._record_tx_early_rejection(path)
                     resp = _error_json_response(
                         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                         "UNSUPPORTED_CONTENT_ENCODING",
@@ -335,6 +347,7 @@ class MiniVotingWireGuardMiddleware:
             media_parts = [part.strip() for part in content_type_raw.split(";") if part.strip()]
             media_type = media_parts[0].lower() if media_parts else ""
             if media_type != "application/json":
+                self._record_tx_early_rejection(path)
                 resp = _error_json_response(
                     status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                     "UNSUPPORTED_MEDIA_TYPE",
@@ -347,6 +360,7 @@ class MiniVotingWireGuardMiddleware:
                 if "=" in param:
                     pname, pval = [x.strip().lower() for x in param.split("=", 1)]
                     if pname == "charset" and pval.strip('"') != "utf-8":
+                        self._record_tx_early_rejection(path)
                         resp = _error_json_response(
                             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                             "UNSUPPORTED_MEDIA_TYPE",
@@ -365,6 +379,7 @@ class MiniVotingWireGuardMiddleware:
                 chunk = msg.get("body", b"")
                 total_bytes += len(chunk)
                 if total_bytes > limit:
+                    self._record_tx_early_rejection(path)
                     resp = _error_json_response(
                         status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                         "PAYLOAD_TOO_LARGE",
@@ -379,6 +394,7 @@ class MiniVotingWireGuardMiddleware:
 
             body_bytes = b"".join(chunks)
             if body_bytes.startswith(b"\xef\xbb\xbf"):
+                self._record_tx_early_rejection(path)
                 resp = _error_json_response(
                     status.HTTP_400_BAD_REQUEST,
                     "MALFORMED_JSON",
@@ -397,6 +413,7 @@ class MiniVotingWireGuardMiddleware:
                     parse_constant=_reject_non_finite_constant,
                 )
             except _InvalidNumberTokenError as exc:
+                self._record_tx_early_rejection(path)
                 resp = _error_json_response(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "INVALID_REQUEST",
@@ -406,6 +423,7 @@ class MiniVotingWireGuardMiddleware:
                 await resp(scope, receive, send)
                 return
             except (UnicodeDecodeError, _MalformedJsonError, json.JSONDecodeError):
+                self._record_tx_early_rejection(path)
                 resp = _error_json_response(
                     status.HTTP_400_BAD_REQUEST,
                     "MALFORMED_JSON",
@@ -520,7 +538,7 @@ def create_app(
         cluster_config = active_runtime.cluster_config
         identity = active_runtime.node_id
         storage = active_runtime.storage
-        peer_ingress = active_runtime.consensus.ingress
+        peer_ingress = active_runtime.peer_ingress
         transport = active_runtime.transport
 
     node_config: NodeConfig = cluster_config.get_node(identity)
@@ -547,7 +565,17 @@ def create_app(
         ),
         lifespan=lifespan_ctx,
     )
-    app.add_middleware(MiniVotingWireGuardMiddleware)
+    on_tx_rejected_cb: Callable[[], None] | None = None
+    if active_runtime is not None:
+        runtime_ref = active_runtime
+
+        def _on_tx_rejected() -> None:
+            runtime_ref.tx_counters.record_submitted()
+            runtime_ref.tx_counters.record_rejected()
+
+        on_tx_rejected_cb = _on_tx_rejected
+
+    app.add_middleware(MiniVotingWireGuardMiddleware, on_tx_rejected=on_tx_rejected_cb)
 
     app.state.cluster_config = cluster_config
     app.state.node_config = node_config
@@ -771,6 +799,7 @@ def create_app(
     def get_transaction(tx_id: str = Depends(_dep_tx_id)) -> TxLookup:
         """Query local status (pending/proposed/committed/rejected/local-unknown)."""
         if active_runtime is not None:
+            active_runtime.ensure_ledger_readable()
             return active_runtime.lookup_transaction(tx_id)
         if storage is None:
             raise not_ready_exception
@@ -802,6 +831,8 @@ def create_app(
     )
     def get_account(address: str = Depends(_dep_address)) -> AccountView:
         """Query committed account balance and nonce snapshot."""
+        if active_runtime is not None:
+            active_runtime.ensure_ledger_readable()
         if storage is None:
             raise not_ready_exception
         return storage.get_account_view(address)
@@ -815,6 +846,8 @@ def create_app(
     )
     def list_blocks(pagination: tuple[int, int] = Depends(_dep_blocks_pagination)) -> BlockPage:
         """Paginated list of committed blocks in ascending height order."""
+        if active_runtime is not None:
+            active_runtime.ensure_ledger_readable()
         if storage is None:
             raise not_ready_exception
         from_height, limit = pagination
@@ -833,6 +866,8 @@ def create_app(
     )
     def get_block(height: int = Depends(_dep_block_height_path)) -> BlockRecord:
         """Return GenesisRecord at height 0 or FinalizedBlock at positive height."""
+        if active_runtime is not None:
+            active_runtime.ensure_ledger_readable()
         if storage is None:
             raise not_ready_exception
         record = storage.get_block_record(height)
@@ -864,6 +899,8 @@ def create_app(
     )
     def get_consensus_proposal(height: int = Depends(_dep_consensus_height_query)) -> Proposal:
         """Pull verified proposal stored for a round or committed block."""
+        if active_runtime is not None:
+            active_runtime.ensure_ledger_readable()
         if storage is None:
             raise not_ready_exception
         proposal = storage.get_proposal(height)
