@@ -22,6 +22,7 @@ from src.consensus.types import (
     BlockValidatorPort,
     ClockPort,
     ConsensusChainContext,
+    ConsensusRecoveryState,
     ConsensusRuntimeConfig,
     ConsensusState,
     ConsensusStoragePort,
@@ -144,7 +145,16 @@ class ConsensusEngine:
         self.retry_count = 0
         self.early_buffer.clear()
 
-        pending = recovery.pending_proposal
+        try:
+            pending = self._validate_recovery_state(recovery)
+        except ConsensusError as exc:
+            self.state = ConsensusState.SAFETY_HALT
+            raise ConsensusError(
+                "NODE_HALTED",
+                f"corrupted recovery state: {exc.message}",
+                status_code=503,
+            ) from exc
+
         if pending is not None:
             if self.own_commit_vote is not None:
                 self.active_proposal = pending
@@ -178,6 +188,110 @@ class ConsensusEngine:
 
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
+
+    def _validate_recovery_state(self, recovery: ConsensusRecoveryState) -> dict[str, Any] | None:
+        """Verify integrity of persisted recovery artifacts before re-broadcasting."""
+        snap = recovery.snapshot
+        pending = recovery.pending_proposal
+        has_round_artifacts = any(
+            item is not None
+            for item in (
+                recovery.locked_block_hash,
+                recovery.own_prepare_vote,
+                recovery.prepared_certificate,
+                recovery.own_commit_vote,
+            )
+        )
+        if pending is None and not has_round_artifacts:
+            return None
+        if pending is None:
+            raise ConsensusError(
+                "INVALID_REQUEST", "recovery lock or vote without pending_proposal"
+            )
+
+        checked_pending = verify_proposal(pending, self.context)
+        if checked_pending["height"] != self.target_height:
+            raise ConsensusError(
+                "CONTEXT_MISMATCH",
+                (
+                    f"recovery proposal height {checked_pending['height']} "
+                    f"!= target_height {self.target_height}"
+                ),
+            )
+        if checked_pending["block"]["header"]["prev_hash"] != self.tip_hash:
+            raise ConsensusError(
+                "INVALID_BLOCK",
+                "recovery proposal prev_hash does not match committed tip_hash",
+            )
+
+        block_hash = checked_pending["block_hash"]
+        if recovery.locked_block_hash is not None and recovery.locked_block_hash != block_hash:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                f"recovery lock {recovery.locked_block_hash} != proposal {block_hash}",
+            )
+        if has_round_artifacts and recovery.locked_block_hash != block_hash:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                "recovery votes/certificate exist without matching durable lock",
+            )
+
+        if recovery.own_prepare_vote is not None:
+            prep_vote = verify_vote(
+                recovery.own_prepare_vote,
+                self.context,
+                expected_height=self.target_height,
+                expected_phase="PREPARE",
+            )
+            if prep_vote["sender_id"] != self.node_id or prep_vote["block_hash"] != block_hash:
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "recovery own PREPARE does not match local node_id or proposal block_hash",
+                )
+
+        if recovery.prepared_certificate is not None:
+            if recovery.own_prepare_vote is None:
+                raise ConsensusError(
+                    "INVALID_CERTIFICATE",
+                    "recovery PreparedCertificate exists without own PREPARE vote",
+                )
+            verify_certificate(
+                recovery.prepared_certificate,
+                self.context,
+                height=self.target_height,
+                phase="PREPARE",
+                block_hash=block_hash,
+            )
+
+        if recovery.own_commit_vote is not None:
+            if recovery.own_prepare_vote is None or recovery.prepared_certificate is None:
+                raise ConsensusError(
+                    "VOTE_CONFLICT",
+                    "recovery own COMMIT exists without own PREPARE and PreparedCertificate",
+                )
+            commit_vote = verify_vote(
+                recovery.own_commit_vote,
+                self.context,
+                expected_height=self.target_height,
+                expected_phase="COMMIT",
+            )
+            if commit_vote["sender_id"] != self.node_id or commit_vote["block_hash"] != block_hash:
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "recovery own COMMIT does not match local node_id or proposal block_hash",
+                )
+
+        if recovery.own_prepare_vote is not None or recovery.own_commit_vote is not None:
+            try:
+                exec_res = self.block_validator(checked_pending["block"], snap, self.context)
+            except ConsensusError:
+                raise
+            except Exception as exc:
+                code = getattr(exc, "code", "INVALID_BLOCK")
+                raise ConsensusError(code, str(exc), status_code=422) from exc
+            self._validated_execution = (block_hash, snap.committed_height, exec_res)
+
+        return checked_pending
 
     def propose_block(self, block: Mapping[str, Any]) -> dict[str, Any]:
         """Leader-only entry point: persist signed proposal, broadcast, and process locally."""
