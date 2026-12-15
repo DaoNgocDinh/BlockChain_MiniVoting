@@ -1,0 +1,542 @@
+"""TV2-W4 real SQLite + HTTPX fault tests for T19 (leader down) and T22 (crash/restart)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from src.consensus import (
+    ConsensusError,
+    ConsensusRuntimeConfig,
+    ConsensusState,
+    build_v1_block,
+    make_signed_proposal,
+)
+from src.consensus._wire import (
+    NODE_IDS,
+    canonical_bytes,
+    context_signing_bytes,
+    public_key_from_private_hex,
+    sha256_hex,
+    sign_message,
+)
+from tests.fault._harness import (
+    build_fault_cluster,
+    build_genesis,
+    make_signed_tx,
+    make_trace,
+    wait_until,
+)
+
+
+class _SimulatedCrash(RuntimeError):
+    """Test-only fault simulating abrupt process exit between SQLite commit and network send."""
+
+
+def test_t19_fixed_leader_down_enters_leader_unavailable_and_recovers(tmp_path: Path) -> None:
+    """T19: Fixed leader offline stalls followers in LEADER_UNAVAILABLE; no election/quorum drop."""
+    validator_keys = {nid: f"{idx + 51:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{211:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t19",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t19",
+        sender_private_key_hex=sender_priv,
+        recipient="1" * 64,
+        amount=25,
+        nonce=1,
+    )
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=0.15,
+        prepare_timeout_s=0.15,
+        commit_timeout_s=0.15,
+        stalled_probe_interval_s=0.4,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=2,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=1902, runtime=runtime)
+        trace = make_trace("T19", cluster)
+        try:
+            cluster.router.offline_nodes.add("node1")
+            cluster.start_all(only=("node2", "node3", "node4"))
+
+            await wait_until(
+                lambda: all(
+                    cluster.services[nid].engine.state == ConsensusState.LEADER_UNAVAILABLE
+                    for nid in ("node2", "node3", "node4")
+                )
+            )
+            await asyncio.sleep(0.35)
+
+            for nid in ("node2", "node3", "node4"):
+                assert cluster.storages[nid].load_snapshot().committed_height == 0
+                status_dto = cluster.services[nid].get_node_status()
+                assert status_dto.consensus_state == "LEADER_UNAVAILABLE"
+                assert status_dto.leader_id == "node1"
+                assert status_dto.committed_height == 0
+                round_dto = cluster.services[nid].get_round_status(1)
+                assert round_dto is not None
+                assert round_dto.consensus_state == "LEADER_UNAVAILABLE"
+                assert round_dto.proposal_hash is None
+
+            # Proposal signed by follower node2 must be rejected with 422 UNAUTHORIZED_VALIDATOR.
+            ctx = cluster.services["node3"].context
+            snap0 = cluster.services["node3"].storage_adapter.load_snapshot()
+            fake_block = build_v1_block(snap0, [tx1], ctx, timestamp_ms=4000)
+            fake_block["header"]["proposer_id"] = "node2"
+            fake_block["block_hash"] = sha256_hex(canonical_bytes(fake_block["header"]))
+            fake_proposal: dict[str, Any] = {
+                "protocol_version": ctx.protocol_version,
+                "chain_id": ctx.chain_id,
+                "height": 1,
+                "view": 0,
+                "phase": "PROPOSE",
+                "block_hash": fake_block["block_hash"],
+                "sender_id": "node2",
+            }
+            fake_proposal["signature"] = sign_message(
+                validator_keys["node2"], context_signing_bytes(fake_proposal)
+            )
+            fake_proposal["block"] = fake_block
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=cluster.apps["node3"]),
+                base_url="http://node3",
+            ) as client3:
+                bad_resp = await client3.post("/peer/propose", json=fake_proposal)
+                assert bad_resp.status_code == 422
+                assert bad_resp.json()["detail"]["code"] == "UNAUTHORIZED_VALIDATOR"
+
+            # When fixed leader returns, height 1 finishes cleanly across all 4 nodes.
+            cluster.router.offline_nodes.remove("node1")
+            cluster.services["node1"].start(asyncio.get_running_loop())
+            proposal = cluster.services["node1"].propose_transactions([tx1], timestamp_ms=4500)
+            await wait_until(
+                lambda: all(
+                    cluster.storages[nid].load_snapshot().committed_height == 1 for nid in NODE_IDS
+                )
+            )
+            for nid in NODE_IDS:
+                assert cluster.storages[nid].load_snapshot().tip_hash == proposal["block_hash"]
+            trace.capture_cluster(cluster)
+            assert all(trace.node_summaries[nid]["committed_height"] == 1 for nid in NODE_IDS)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_crash_after_persist_prepare_before_send_replays_exact_bytes(tmp_path: Path) -> None:
+    """T22: Crash after SQLite persist_prepare before send replays exact own PREPARE bytes."""
+    validator_keys = {nid: f"{idx + 61:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{212:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-prep",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-prep",
+        sender_private_key_hex=sender_priv,
+        recipient="2" * 64,
+        amount=15,
+        nonce=1,
+    )
+    tx2 = make_signed_tx(
+        chain_id="minivoting-w4-t22-prep",
+        sender_private_key_hex=sender_priv,
+        recipient="3" * 64,
+        amount=20,
+        nonce=1,
+    )
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=0.4,
+        prepare_timeout_s=0.2,
+        commit_timeout_s=0.2,
+        stalled_probe_interval_s=0.5,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=3,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2201, runtime=runtime)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.update({"node3", "node4"})
+
+            crash_triggered = False
+            orig_broadcast = cluster.services["node2"].engine.transport.broadcast_vote
+
+            def _crash_on_prepare(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                nonlocal crash_triggered
+                if vote["phase"] == "PREPARE":
+                    crash_triggered = True
+                    raise _SimulatedCrash("simulated crash before broadcasting own PREPARE")
+                orig_broadcast(vote, is_retry=is_retry)
+
+            cluster.services["node2"].engine.transport.broadcast_vote = _crash_on_prepare  # type: ignore[method-assign]
+            cluster.start_all(only=("node1", "node2"))
+
+            proposal = cluster.services["node1"].propose_transactions([tx1], timestamp_ms=5000)
+            await wait_until(lambda: crash_triggered)
+
+            # SQLite already persisted lock + own PREPARE; zero /peer/prepare left node2.
+            assert not any(
+                src == "node2" and path == "/peer/prepare"
+                for src, _dst, _m, path in cluster.router.request_log
+            )
+            saved_prepare = cluster.storages["node2"].get_own_signed_vote(1, "PREPARE")
+            assert saved_prepare is not None
+            saved_bytes = canonical_bytes(saved_prepare.model_dump())
+
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            reopened = cluster.reopen_node("node2", start=False)
+            replayed_votes: list[tuple[dict[str, Any], bool]] = []
+            real_broadcast = reopened.engine.transport.broadcast_vote
+
+            def _spy_broadcast(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                replayed_votes.append((dict(vote), is_retry))
+                real_broadcast(vote, is_retry=is_retry)
+
+            reopened.engine.transport.broadcast_vote = _spy_broadcast  # type: ignore[method-assign]
+            reopened.start(loop)
+
+            assert reopened.engine.state == ConsensusState.PREPARING
+            assert reopened.engine.locked_block_hash == proposal["block_hash"]
+            assert len(replayed_votes) == 1
+            assert replayed_votes[0][1] is True
+            assert canonical_bytes(replayed_votes[0][0]) == saved_bytes
+
+            # Conflicting proposal at height 1 must be rejected after restart.
+            alt_block = build_v1_block(
+                reopened.storage_adapter.load_snapshot(),
+                [tx2],
+                reopened.context,
+                timestamp_ms=5100,
+            )
+            alt_proposal = make_signed_proposal(
+                context=reopened.context,
+                block=alt_block,
+                private_key_hex=validator_keys["node1"],
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=cluster.apps["node2"]),
+                base_url="http://node2",
+            ) as client2:
+                conflict = await client2.post("/peer/propose", json=alt_proposal)
+                assert conflict.status_code == 409
+                assert conflict.json()["detail"]["code"] == "PROPOSAL_CONFLICT"
+
+            cluster.router.offline_nodes.remove("node3")
+            cluster.services["node3"].start(loop)
+            await wait_until(
+                lambda: all(
+                    cluster.storages[nid].load_snapshot().committed_height == 1
+                    for nid in ("node1", "node2", "node3")
+                )
+            )
+            for nid in ("node1", "node2", "node3"):
+                assert cluster.storages[nid].load_snapshot().tip_hash == proposal["block_hash"]
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_crash_after_persist_commit_before_send_replays_exact_bytes(tmp_path: Path) -> None:
+    """T22: Crash after SQLite persist_commit before send replays exact own COMMIT bytes."""
+    validator_keys = {nid: f"{idx + 71:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{213:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-commit",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-commit",
+        sender_private_key_hex=sender_priv,
+        recipient="4" * 64,
+        amount=35,
+        nonce=1,
+    )
+    tx2 = make_signed_tx(
+        chain_id="minivoting-w4-t22-commit",
+        sender_private_key_hex=sender_priv,
+        recipient="5" * 64,
+        amount=10,
+        nonce=1,
+    )
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=0.4,
+        prepare_timeout_s=0.2,
+        commit_timeout_s=0.2,
+        stalled_probe_interval_s=0.5,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=3,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2202, runtime=runtime)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.add("node4")
+
+            commit_crashed = False
+            orig_broadcast = cluster.services["node2"].engine.transport.broadcast_vote
+
+            def _crash_on_commit(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                nonlocal commit_crashed
+                if vote["phase"] == "COMMIT":
+                    commit_crashed = True
+                    cluster.router.offline_nodes.add("node2")
+                    raise _SimulatedCrash("simulated crash before broadcasting own COMMIT")
+                orig_broadcast(vote, is_retry=is_retry)
+
+            cluster.services["node2"].engine.transport.broadcast_vote = _crash_on_commit  # type: ignore[method-assign]
+            cluster.start_all(only=("node1", "node2", "node3"))
+
+            proposal = cluster.services["node1"].propose_transactions([tx1], timestamp_ms=6000)
+            await wait_until(lambda: commit_crashed)
+
+            # Neither node1, node2, nor node3 can commit while node2 crashed before sending COMMIT.
+            assert not any(
+                src == "node2" and path == "/peer/commit"
+                for src, _dst, _m, path in cluster.router.request_log
+            )
+            for nid in ("node1", "node2", "node3"):
+                assert cluster.storages[nid].load_snapshot().committed_height == 0
+
+            saved_commit = cluster.storages["node2"].get_own_signed_vote(1, "COMMIT")
+            assert saved_commit is not None
+            saved_bytes = canonical_bytes(saved_commit.model_dump())
+            rec_before = cluster.storages["node2"].load_recovery_state()
+            assert rec_before.prepared_certificate is not None
+            assert rec_before.locked_block_hash == proposal["block_hash"]
+
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            cluster.router.offline_nodes.remove("node2")
+            reopened = cluster.reopen_node("node2", start=False)
+            replayed_votes: list[tuple[dict[str, Any], bool]] = []
+            real_broadcast = reopened.engine.transport.broadcast_vote
+
+            def _spy_broadcast(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                replayed_votes.append((dict(vote), is_retry))
+                real_broadcast(vote, is_retry=is_retry)
+
+            reopened.engine.transport.broadcast_vote = _spy_broadcast  # type: ignore[method-assign]
+            reopened.start(loop)
+
+            assert reopened.engine.state == ConsensusState.COMMITTING
+            assert reopened.engine.locked_block_hash == proposal["block_hash"]
+            assert len(replayed_votes) == 1
+            assert replayed_votes[0][1] is True
+            assert canonical_bytes(replayed_votes[0][0]) == saved_bytes
+
+            # Conflicting proposal remains rejected after commit-phase restart.
+            alt_block = build_v1_block(
+                reopened.storage_adapter.load_snapshot(),
+                [tx2],
+                reopened.context,
+                timestamp_ms=6100,
+            )
+            alt_proposal = make_signed_proposal(
+                context=reopened.context,
+                block=alt_block,
+                private_key_hex=validator_keys["node1"],
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=cluster.apps["node2"]),
+                base_url="http://node2",
+            ) as client2:
+                conflict = await client2.post("/peer/propose", json=alt_proposal)
+                assert conflict.status_code == 409
+                assert conflict.json()["detail"]["code"] == "PROPOSAL_CONFLICT"
+
+            await wait_until(
+                lambda: all(
+                    cluster.storages[nid].load_snapshot().committed_height == 1
+                    for nid in ("node1", "node2", "node3")
+                )
+            )
+            for nid in ("node1", "node2", "node3"):
+                assert cluster.storages[nid].load_snapshot().tip_hash == proposal["block_hash"]
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_corrupted_sqlite_recovery_halts_node_safely(tmp_path: Path) -> None:
+    """T22/T26: Tampering own_votes in SQLite causes SAFETY_HALT on restart without sending."""
+    validator_keys = {nid: f"{idx + 81:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{214:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-tamper",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-tamper",
+        sender_private_key_hex=sender_priv,
+        recipient="6" * 64,
+        amount=10,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2203)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.update({"node3", "node4"})
+            cluster.start_all(only=("node1", "node2"))
+
+            cluster.services["node1"].propose_transactions([tx1], timestamp_ms=7000)
+            await wait_until(
+                lambda: cluster.storages["node2"].get_own_signed_vote(1, "PREPARE") is not None
+            )
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            # Directly tamper own_votes.vote_json signature in SQLite on disk.
+            db_path = cluster.cluster_config.get_node("node2").db_path
+            with sqlite3.connect(str(db_path)) as conn:
+                row = conn.execute(
+                    "SELECT vote_json FROM own_votes WHERE height = 1 AND phase = 'PREPARE'"
+                ).fetchone()
+                assert row is not None
+                tampered_vote = json.loads(row[0])
+                sig = tampered_vote["signature"]
+                tampered_vote["signature"] = ("a" if sig[0] != "a" else "b") + sig[1:]
+                conn.execute(
+                    "UPDATE own_votes SET vote_json = ? WHERE height = 1 AND phase = 'PREPARE'",
+                    (json.dumps(tampered_vote),),
+                )
+                conn.commit()
+
+            cluster.router.request_log.clear()
+            reopened = cluster.reopen_node("node2", start=False)
+            with pytest.raises(ConsensusError) as exc_info:
+                reopened.start(loop)
+            assert exc_info.value.code == "NODE_HALTED"
+            assert exc_info.value.status_code == 503
+            assert reopened.engine.state == ConsensusState.SAFETY_HALT
+
+            with pytest.raises(ConsensusError) as status_exc:
+                reopened.get_node_status()
+            assert status_exc.value.code == "NODE_HALTED"
+            assert not any(src == "node2" for src, _dst, _m, _p in cluster.router.request_log)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_crash_after_persist_commit_dual_retransmits_for_lagging_peer(
+    tmp_path: Path,
+) -> None:
+    """T22: Restarting in COMMITTING dual-retransmits PREPARE+COMMIT on STALLED to rescue peer."""
+    validator_keys = {nid: f"{idx + 91:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{215:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-dual",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-dual",
+        sender_private_key_hex=sender_priv,
+        recipient="7" * 64,
+        amount=20,
+        nonce=1,
+    )
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=0.4,
+        prepare_timeout_s=0.12,
+        commit_timeout_s=0.12,
+        stalled_probe_interval_s=0.25,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2204, runtime=runtime)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.add("node4")
+            # Drop PREPARE votes to node3 so node3 stays in PREPARING while node2 reaches COMMIT.
+            cluster.router.drop_predicate = (
+                lambda _src, dst, req: dst == "node3" and req.url.path == "/peer/prepare"
+            )
+
+            commit_crashed = False
+            orig_broadcast = cluster.services["node2"].engine.transport.broadcast_vote
+
+            def _crash_on_commit(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                nonlocal commit_crashed
+                if vote["phase"] == "COMMIT":
+                    commit_crashed = True
+                    cluster.router.offline_nodes.add("node2")
+                    raise _SimulatedCrash("crash after persist_commit")
+                orig_broadcast(vote, is_retry=is_retry)
+
+            cluster.services["node2"].engine.transport.broadcast_vote = _crash_on_commit  # type: ignore[method-assign]
+            cluster.start_all(only=("node1", "node2", "node3"))
+
+            proposal = cluster.services["node1"].propose_transactions([tx1], timestamp_ms=8000)
+            await wait_until(lambda: commit_crashed)
+            await wait_until(
+                lambda: cluster.services["node3"].engine.state == ConsensusState.STALLED
+            )
+            assert cluster.services["node3"].engine.own_commit_vote is None
+
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            # Allow PREPARE delivery again and bring node2 back online; STALLED_PROBE rescues node3.
+            cluster.router.drop_predicate = None
+            cluster.router.offline_nodes.remove("node2")
+            reopened = cluster.reopen_node("node2", start=False)
+            emitted_phases: list[str] = []
+            real_broadcast = reopened.engine.transport.broadcast_vote
+
+            def _spy_broadcast(vote: dict[str, Any], *, is_retry: bool = False) -> None:
+                emitted_phases.append(vote["phase"])
+                real_broadcast(vote, is_retry=is_retry)
+
+            reopened.engine.transport.broadcast_vote = _spy_broadcast  # type: ignore[method-assign]
+            reopened.start(loop)
+
+            await wait_until(
+                lambda: all(
+                    cluster.storages[nid].load_snapshot().committed_height == 1
+                    for nid in ("node1", "node2", "node3")
+                )
+            )
+            assert "PREPARE" in emitted_phases
+            assert "COMMIT" in emitted_phases
+            for nid in ("node1", "node2", "node3"):
+                assert cluster.storages[nid].load_snapshot().tip_hash == proposal["block_hash"]
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
