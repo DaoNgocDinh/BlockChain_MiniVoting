@@ -729,3 +729,161 @@ def test_t22_missing_node_metadata_key_halts_node_safely(tmp_path: Path) -> None
             await cluster.aclose()
 
     asyncio.run(_run())
+
+
+def test_t22_propose_retry_after_prepare_storage_busy_reuses_proposal_and_blocks_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T22/W4-P2: Persisted leader proposal survives RAM reset after STORAGE_BUSY on PREPARE."""
+    import src.consensus.engine as engine_module
+
+    validator_keys = {nid: f"{idx + 111:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{219:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-propose-retry",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx_a = make_signed_tx(
+        chain_id="minivoting-w4-t22-propose-retry",
+        sender_private_key_hex=sender_priv,
+        recipient="a" * 64,
+        amount=15,
+        nonce=1,
+    )
+    tx_b = make_signed_tx(
+        chain_id="minivoting-w4-t22-propose-retry",
+        sender_private_key_hex=sender_priv,
+        recipient="b" * 64,
+        amount=25,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2208)
+        try:
+            cluster.router.offline_nodes.add("node4")
+            cluster.start_all(only=("node1", "node2", "node3"))
+
+            svc1 = cluster.services["node1"]
+            snap0 = svc1.storage_adapter.load_snapshot()
+            block_a = build_v1_block(snap0, [tx_a], svc1.context, timestamp_ms=9100)
+            block_b = build_v1_block(snap0, [tx_b], svc1.context, timestamp_ms=9101)
+
+            orig_persist_prepare = svc1.storage_adapter.persist_prepare
+
+            def _busy_once(
+                proposal: dict[str, Any], own_vote: dict[str, Any], base: Any
+            ) -> dict[str, Any]:
+                svc1.storage_adapter.persist_prepare = orig_persist_prepare  # type: ignore[method-assign]
+                raise ConsensusError(
+                    "STORAGE_BUSY", "simulated SQLITE_BUSY on PREPARE", status_code=503
+                )
+
+            svc1.storage_adapter.persist_prepare = _busy_once  # type: ignore[method-assign]
+            with pytest.raises(ConsensusError) as busy_exc:
+                svc1.propose_block(block_a)
+            assert busy_exc.value.code == "STORAGE_BUSY"
+            assert busy_exc.value.status_code == 503
+
+            # RAM still has no active proposal or durable lock, yet SQLite already persisted A.
+            assert svc1.engine.locked_block_hash is None
+            assert svc1.engine.active_proposal is None
+            persisted_a = cluster.storages["node1"].get_proposal(1)
+            assert persisted_a is not None
+            assert persisted_a.block_hash == block_a["block_hash"]
+            persisted_a_bytes = canonical_bytes(persisted_a.model_dump())
+
+            sign_calls: list[str] = []
+            real_signer = engine_module.make_signed_proposal
+
+            def _spy_signer(**kwargs: Any) -> dict[str, Any]:
+                sign_calls.append(str(kwargs["block"]["block_hash"]))
+                return real_signer(**kwargs)
+
+            monkeypatch.setattr(engine_module, "make_signed_proposal", _spy_signer)
+
+            # Conflicting block B at the same height must be rejected before calling signer.
+            with pytest.raises(ConsensusError) as conflict_exc:
+                svc1.propose_block(block_b)
+            assert conflict_exc.value.code == "PROPOSAL_CONFLICT"
+            assert conflict_exc.value.status_code == 409
+            assert sign_calls == []
+
+            # Retrying block A must reuse the persisted signed proposal without re-signing.
+            retried = svc1.propose_block(block_a)
+            assert sign_calls == []
+            assert canonical_bytes(retried) == persisted_a_bytes
+
+            await wait_until(
+                lambda: all(
+                    cluster.storages[nid].load_snapshot().committed_height == 1
+                    for nid in ("node1", "node2", "node3")
+                )
+            )
+            for nid in ("node1", "node2", "node3"):
+                assert cluster.storages[nid].load_snapshot().tip_hash == block_a["block_hash"]
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_leader_lock_without_own_prepare_halts_safely(tmp_path: Path) -> None:
+    """T22/W4-P2: Leader restart with pending_proposal + lock but no own PREPARE halts."""
+    validator_keys = {nid: f"{idx + 121:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{220:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-leader-lock-no-prepare",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id="minivoting-w4-t22-leader-lock-no-prepare",
+        sender_private_key_hex=sender_priv,
+        recipient="c" * 64,
+        amount=12,
+        nonce=1,
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2209)
+        try:
+            loop = asyncio.get_running_loop()
+            cluster.router.offline_nodes.update({"node2", "node3", "node4"})
+            cluster.start_all(only=("node1",))
+
+            proposal = cluster.services["node1"].propose_transactions([tx1], timestamp_ms=9200)
+            await wait_until(
+                lambda: cluster.storages["node1"].get_own_signed_vote(1, "PREPARE") is not None
+            )
+            rec = cluster.storages["node1"].load_recovery_state()
+            assert rec.pending_proposal is not None
+            assert rec.locked_block_hash == proposal["block_hash"]
+            assert rec.own_prepare_vote is not None
+
+            await cluster.services["node1"].aclose()
+            await cluster.transports["node1"].aclose()
+
+            # Delete only own PREPARE from SQLite while leaving matching pending_proposal + lock.
+            db_path = cluster.cluster_config.get_node("node1").db_path
+            with sqlite3.connect(str(db_path)) as conn:
+                conn.execute("DELETE FROM own_votes WHERE height = 1 AND phase = 'PREPARE'")
+                conn.commit()
+
+            cluster.router.request_log.clear()
+            reopened = cluster.reopen_node("node1", start=False)
+            with pytest.raises(ConsensusError) as exc_info:
+                reopened.start(loop)
+            assert exc_info.value.code == "NODE_HALTED"
+            assert exc_info.value.status_code == 503
+            assert reopened.engine.state == ConsensusState.SAFETY_HALT
+            assert reopened.engine.locked_block_hash is None
+            assert reopened.engine.own_prepare_vote is None
+            assert not any(src == "node1" for src, _dst, _m, _p in cluster.router.request_log)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())

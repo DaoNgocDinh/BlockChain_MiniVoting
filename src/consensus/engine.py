@@ -183,9 +183,9 @@ class ConsensusEngine:
                 self.transport.broadcast_vote(self.own_prepare_vote, is_retry=True)
                 return
 
-            # Proposal was persisted (e.g. leader crashed after persist_leader_proposal
-            # before persist_prepare): keep active_proposal=None so on_proposal validates
-            # and persists lock + own PREPARE.
+            # Proposal was persisted without durable lock or own PREPARE (leader crashed
+            # between persist_leader_proposal and persist_prepare): keep active_proposal=None
+            # so on_proposal validates and persists lock + own PREPARE.
             self.state = ConsensusState.WAIT_PROPOSAL
             if self.node_id == self.context.leader_id:
                 self.transport.broadcast_proposal(pending, is_retry=True)
@@ -240,6 +240,11 @@ class ConsensusEngine:
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 "recovery votes/certificate exist without matching durable lock",
+            )
+        if recovery.locked_block_hash is not None and recovery.own_prepare_vote is None:
+            raise ConsensusError(
+                "VOTE_CONFLICT",
+                "recovery durable lock exists without own PREPARE vote",
             )
 
         if recovery.own_prepare_vote is not None:
@@ -317,7 +322,12 @@ class ConsensusEngine:
         header = block.get("header") if isinstance(block, Mapping) else None
         proposed_height = header.get("height") if isinstance(header, Mapping) else None
         proposed_hash = block.get("block_hash") if isinstance(block, Mapping) else None
-        if proposed_height == self.target_height and isinstance(proposed_hash, str):
+        is_target_round = (
+            isinstance(proposed_height, int)
+            and not isinstance(proposed_height, bool)
+            and proposed_height == snap.target_height
+        )
+        if is_target_round and isinstance(proposed_hash, str):
             held_hash = (
                 self.locked_block_hash
                 if self.locked_block_hash is not None
@@ -328,9 +338,34 @@ class ConsensusEngine:
             if held_hash is not None and held_hash != proposed_hash:
                 raise ConsensusError(
                     "PROPOSAL_CONFLICT",
-                    f"height {self.target_height} already holds proposal/lock {held_hash}",
+                    f"height {snap.target_height} already holds proposal/lock {held_hash}",
                     status_code=409,
                 )
+
+        existing = self.storage.get_proposal(snap.target_height) if is_target_round else None
+        if existing is not None:
+            if not isinstance(proposed_hash, str) or existing["block_hash"] != proposed_hash:
+                raise ConsensusError(
+                    "PROPOSAL_CONFLICT",
+                    (
+                        f"height {snap.target_height} already holds persisted proposal "
+                        f"{existing['block_hash']}"
+                    ),
+                    status_code=409,
+                )
+            persisted = verify_proposal(existing, self.context)
+            if (
+                persisted["height"] != snap.target_height
+                or persisted["block"]["header"]["prev_hash"] != snap.tip_hash
+            ):
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "persisted proposal height/prev_hash does not match snapshot",
+                    status_code=409,
+                )
+            self.transport.broadcast_proposal(persisted, is_retry=True)
+            self.on_proposal(persisted, peer_id=self.node_id)
+            return persisted
 
         proposal = make_signed_proposal(
             context=self.context,
