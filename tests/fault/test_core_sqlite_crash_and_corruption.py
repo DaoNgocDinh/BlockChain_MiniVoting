@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -38,11 +40,15 @@ def _core_snapshot(storage: NodeStorage) -> LedgerSnapshot:
         {"address": acc.address, "balance": acc.balance, "nonce": acc.nonce}
         for acc in sorted(snap.accounts.values(), key=lambda item: item.address)
     ]
-    return LedgerSnapshot.from_accounts(snap.committed_height, snap.tip_hash, accounts)
+    # Preserve state_hash read from node_metadata so metadata-only tampering is caught.
+    return replace(
+        LedgerSnapshot.from_accounts(snap.committed_height, snap.tip_hash, accounts),
+        state_hash=snap.state_hash,
+    )
 
 
 def _load_blocks_from_sqlite(db_path: Path, chain_id: str) -> list[dict[str, Any]]:
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         rows = conn.execute(
             "SELECT block_json FROM blocks WHERE chain_id = ? AND height >= 1 ORDER BY height ASC",
             (chain_id,),
@@ -160,7 +166,7 @@ def test_t23_crash_before_mid_and_after_sqlite_atomic_commit(tmp_path: Path) -> 
     )
 
     # 2. Crash MID-TRANSACTION: fail on accounts write after blocks/tx inserts.
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute(
             """
             CREATE TRIGGER fail_mid_commit BEFORE UPDATE ON accounts
@@ -182,7 +188,7 @@ def test_t23_crash_before_mid_and_after_sqlite_atomic_commit(tmp_path: Path) -> 
     verify_snapshot_integrity(_core_snapshot(reopened_mid), [], core_ctx)
 
     # Remove injected fault -> commit succeeds cleanly.
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("DROP TRIGGER fail_mid_commit")
     assert _apply_validated(reopened_mid, finalized1, core_ctx) == "APPLIED"
 
@@ -241,27 +247,39 @@ def test_t26_direct_sqlite_tampering_is_caught_on_startup(tmp_path: Path) -> Non
     )
 
     # Baseline: clean DB passes startup integrity verification.
+    good_state_hash = storage.load_snapshot().state_hash
     verify_snapshot_integrity(
         _core_snapshot(storage), _load_blocks_from_sqlite(db_path, core_ctx.chain_id), core_ctx
     )
 
-    # Tamper A: silently inflate Alice's balance in SQLite accounts table.
-    with sqlite3.connect(db_path) as conn:
+    def _assert_corrupted() -> None:
+        reopened = NodeStorage(db_path, chain_id=core_ctx.chain_id)
+        with pytest.raises(ValidationError) as exc:
+            verify_snapshot_integrity(
+                _core_snapshot(reopened),
+                _load_blocks_from_sqlite(db_path, core_ctx.chain_id),
+                core_ctx,
+            )
+        assert exc.value.code == "CORRUPTED_LEDGER"
+
+    # Tamper A (metadata-only): alter only node_metadata.state_hash; accounts & blocks untouched.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE node_metadata SET value = ? WHERE key = 'state_hash'", ("f" * 64,))
+    _assert_corrupted()
+
+    # Restore metadata, then Tamper B: silently inflate Alice's balance in accounts table.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(
+            "UPDATE node_metadata SET value = ? WHERE key = 'state_hash'", (good_state_hash,)
+        )
         conn.execute(
             "UPDATE accounts SET balance = 999 WHERE chain_id = ? AND address = ?",
             (core_ctx.chain_id, alice_addr),
         )
-    reopened = NodeStorage(db_path, chain_id=core_ctx.chain_id)
-    with pytest.raises(ValidationError) as exc:
-        verify_snapshot_integrity(
-            _core_snapshot(reopened),
-            _load_blocks_from_sqlite(db_path, core_ctx.chain_id),
-            core_ctx,
-        )
-    assert exc.value.code == "CORRUPTED_LEDGER"
+    _assert_corrupted()
 
-    # Restore balance, then Tamper B: alter historical block_json at height 1.
-    with sqlite3.connect(db_path) as conn:
+    # Restore balance, then Tamper C: alter historical block_json at height 1.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute(
             "UPDATE accounts SET balance = 90 WHERE chain_id = ? AND address = ?",
             (core_ctx.chain_id, alice_addr),
@@ -272,22 +290,10 @@ def test_t26_direct_sqlite_tampering_is_caught_on_startup(tmp_path: Path) -> Non
             "UPDATE blocks SET block_json = ? WHERE chain_id = ? AND height = 1",
             (json.dumps(tampered_b1), core_ctx.chain_id),
         )
-    with pytest.raises(ValidationError) as exc:
-        verify_snapshot_integrity(
-            _core_snapshot(reopened),
-            _load_blocks_from_sqlite(db_path, core_ctx.chain_id),
-            core_ctx,
-        )
-    assert exc.value.code == "CORRUPTED_LEDGER"
+    _assert_corrupted()
 
-    # Tamper C: delete height-1 block row while metadata still claims height 2.
-    with sqlite3.connect(db_path) as conn:
+    # Tamper D: delete height-1 block row while metadata still claims height 2.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("DELETE FROM blocks WHERE chain_id = ? AND height = 1", (core_ctx.chain_id,))
-    with pytest.raises(ValidationError) as exc:
-        verify_snapshot_integrity(
-            _core_snapshot(reopened),
-            _load_blocks_from_sqlite(db_path, core_ctx.chain_id),
-            core_ctx,
-        )
-    assert exc.value.code == "CORRUPTED_LEDGER"
+    _assert_corrupted()

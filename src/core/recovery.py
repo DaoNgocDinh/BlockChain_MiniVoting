@@ -90,7 +90,13 @@ def verify_snapshot_integrity(
     altered nonce/balance, missing or tampered historical block, or stale hash).
     """
     # First check internal consistency of the stored snapshot's own accounts vs state_hash.
-    checked_accounts = validate_account_list([dict(acc) for acc in stored_snapshot.accounts])
+    try:
+        checked_accounts = validate_account_list([dict(acc) for acc in stored_snapshot.accounts])
+    except ValidationError as exc:
+        raise ValidationError(
+            "CORRUPTED_LEDGER",
+            f"stored snapshot accounts failed validation ({exc.code}): {exc.detail}",
+        ) from exc
     if compute_state_hash(checked_accounts) != stored_snapshot.state_hash:
         raise ValidationError(
             "CORRUPTED_LEDGER", "stored snapshot accounts do not match declared state_hash"
