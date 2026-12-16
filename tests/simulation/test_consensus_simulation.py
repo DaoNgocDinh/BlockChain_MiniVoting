@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 
 import pytest
 
@@ -971,3 +972,355 @@ def test_three_validators_recover_from_transient_storage_failure_via_timer() -> 
     eng.on_timer(TimerToken(height=1, view=0, kind="COMMIT", phase="COMMIT", attempt=0))
     assert eng.committed_height == 1
     assert eng.tip_hash == block["block_hash"]
+
+
+def test_t16_leader_equivocation_records_evidence_and_preserves_lock() -> None:
+    cluster = SimulationCluster(seed=160)
+    cluster.start_all()
+    leader_key = cluster.private_keys["node1"]
+
+    block_a = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+        timestamp_ms=1_763_784_000_001,
+    )
+    block_b = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=2,
+        timestamp_ms=1_763_784_000_002,
+    )
+    proposal_a = make_signed_proposal(
+        context=cluster.context, block=block_a, private_key_hex=leader_key
+    )
+    proposal_b = make_signed_proposal(
+        context=cluster.context, block=block_b, private_key_hex=leader_key
+    )
+
+    # Order A -> B on node2; reverse order B -> A on node3.
+    node2 = cluster.engines["node2"]
+    node3 = cluster.engines["node3"]
+    assert node2.on_proposal(proposal_a, peer_id="node1").outcome == "accepted"
+    with pytest.raises(ConsensusError) as exc2:
+        node2.on_proposal(proposal_b, peer_id="node1")
+    assert exc2.value.code == "PROPOSAL_CONFLICT"
+    assert node2.locked_block_hash == block_a["block_hash"]
+
+    assert node3.on_proposal(proposal_b, peer_id="node1").outcome == "accepted"
+    with pytest.raises(ConsensusError) as exc3:
+        node3.on_proposal(proposal_a, peer_id="node1")
+    assert exc3.value.code == "PROPOSAL_CONFLICT"
+    assert node3.locked_block_hash == block_b["block_hash"]
+
+    ev2 = node2.get_proposal_equivocations()
+    ev3 = node3.get_proposal_equivocations()
+    assert 1 in ev2 and 1 in ev3
+    assert ev2[1] == ev3[1]
+    assert {ev2[1].proposal_a["block_hash"], ev2[1].proposal_b["block_hash"]} == {
+        block_a["block_hash"],
+        block_b["block_hash"],
+    }
+    assert ev2[1].leader_id == "node1"
+
+    # Honest leader propose_block guard rejects conflicting proposal before signing/broadcasting.
+    node1 = cluster.engines["node1"]
+    node1.propose_block(block_a)
+    queue_before = len(cluster._queue)
+    with pytest.raises(ConsensusError) as exc1:
+        node1.propose_block(block_b)
+    assert exc1.value.code == "PROPOSAL_CONFLICT"
+    assert node1.locked_block_hash == block_a["block_hash"]
+    assert len(cluster._queue) == queue_before
+    assert cluster.storages["node1"].leader_proposals[1]["block_hash"] == block_a["block_hash"]
+
+
+def test_t22_crash_after_persist_commit_before_send_recovers_and_commits() -> None:
+    from src.consensus import build_certificate
+    from src.consensus.engine import ConsensusEngine, validate_structural_block
+
+    cluster = SimulationCluster(seed=220)
+    storage2 = cluster.storages["node2"]
+    snap0 = storage2.load_snapshot()
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+    )
+    proposal = make_signed_proposal(
+        context=cluster.context, block=block, private_key_hex=cluster.private_keys["node1"]
+    )
+    prep_votes = [
+        make_signed_vote(
+            context=cluster.context,
+            height=1,
+            phase="PREPARE",
+            block_hash=block["block_hash"],
+            sender_id=nid,
+            private_key_hex=cluster.private_keys[nid],
+        )
+        for nid in ("node1", "node2", "node3")
+    ]
+    prepared_cert = build_certificate(
+        prep_votes,
+        cluster.context,
+        height=1,
+        phase="PREPARE",
+        block_hash=block["block_hash"],
+    )
+    own_commit = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="COMMIT",
+        block_hash=block["block_hash"],
+        sender_id="node2",
+        private_key_hex=cluster.private_keys["node2"],
+    )
+
+    storage2.persist_prepare(proposal, prep_votes[1], snap0)
+    storage2.persist_commit(prepared_cert, own_commit, snap0)
+
+    restarted = ConsensusEngine(
+        node_id="node2",
+        private_key_hex=cluster.private_keys["node2"],
+        context=cluster.context,
+        storage=storage2,
+        transport=cluster.transports["node2"],
+        clock=cluster.clock,
+        block_validator=validate_structural_block,
+    )
+    restarted.start()
+
+    assert restarted.state == ConsensusState.COMMITTING
+    assert restarted.locked_block_hash == block["block_hash"]
+    assert cluster.retry_sent_count["COMMIT"] == 1
+    assert any(
+        ev.kind == "COMMIT" and ev.payload["signature"] == own_commit["signature"]
+        for ev in cluster._queue
+    )
+
+    alt_block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=99,
+    )
+    alt_proposal = make_signed_proposal(
+        context=cluster.context, block=alt_block, private_key_hex=cluster.private_keys["node1"]
+    )
+    with pytest.raises(ConsensusError) as exc_info:
+        restarted.on_proposal(alt_proposal, peer_id="node1")
+    assert exc_info.value.code == "PROPOSAL_CONFLICT"
+
+    for nid in ("node1", "node3"):
+        vote = make_signed_vote(
+            context=cluster.context,
+            height=1,
+            phase="COMMIT",
+            block_hash=block["block_hash"],
+            sender_id=nid,
+            private_key_hex=cluster.private_keys[nid],
+        )
+        restarted.on_vote(vote, expected_phase="COMMIT", peer_id=nid)
+
+    assert restarted.committed_height == 1
+    assert restarted.tip_hash == block["block_hash"]
+
+
+def test_t22_corrupted_recovery_vote_or_lock_halts_without_broadcasting() -> None:
+    from src.consensus.engine import ConsensusEngine, validate_structural_block
+
+    for corrupt_mode in ("signature", "lock_hash", "orphaned_follower_pending"):
+        cluster = SimulationCluster(seed=221)
+        storage2 = cluster.storages["node2"]
+        snap0 = storage2.load_snapshot()
+        block = build_sample_block(
+            chain_id=cluster.context.chain_id,
+            height=1,
+            prev_hash=cluster.context.genesis_hash,
+        )
+        proposal = make_signed_proposal(
+            context=cluster.context, block=block, private_key_hex=cluster.private_keys["node1"]
+        )
+        own_prepare = make_signed_vote(
+            context=cluster.context,
+            height=1,
+            phase="PREPARE",
+            block_hash=block["block_hash"],
+            sender_id="node2",
+            private_key_hex=cluster.private_keys["node2"],
+        )
+        if corrupt_mode == "orphaned_follower_pending":
+            storage2.pending_proposals[1] = copy.deepcopy(proposal)
+        else:
+            storage2.persist_prepare(proposal, own_prepare, snap0)
+            if corrupt_mode == "signature":
+                flipped = ("a" if own_prepare["signature"][0] != "a" else "b") + own_prepare[
+                    "signature"
+                ][1:]
+                storage2.own_votes[(1, "PREPARE")]["signature"] = flipped
+            else:
+                storage2.locks[1] = "f" * 64
+
+        restarted = ConsensusEngine(
+            node_id="node2",
+            private_key_hex=cluster.private_keys["node2"],
+            context=cluster.context,
+            storage=storage2,
+            transport=cluster.transports["node2"],
+            clock=cluster.clock,
+            block_validator=validate_structural_block,
+        )
+        with pytest.raises(ConsensusError) as exc_info:
+            restarted.start()
+        assert exc_info.value.code == "NODE_HALTED"
+        assert exc_info.value.status_code == 503
+        assert restarted.state == ConsensusState.SAFETY_HALT
+        assert cluster._queue == []
+        assert cluster.retry_sent_count["PREPARE"] == 0
+
+
+def test_t16_split_vote_from_competing_leader_proposals_stalls_safely() -> None:
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=5.0,
+        prepare_timeout_s=1.0,
+        commit_timeout_s=1.0,
+        stalled_probe_interval_s=3.0,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=2,
+    )
+    cluster = SimulationCluster(seed=1601, delay_range_s=(0.01, 0.02), runtime=runtime)
+    cluster.start_all()
+    leader_key = cluster.private_keys["node1"]
+
+    block_a = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+        timestamp_ms=1_763_784_000_101,
+    )
+    block_b = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=2,
+        timestamp_ms=1_763_784_000_102,
+    )
+    proposal_a = make_signed_proposal(
+        context=cluster.context, block=block_a, private_key_hex=leader_key
+    )
+    proposal_b = make_signed_proposal(
+        context=cluster.context, block=block_b, private_key_hex=leader_key
+    )
+
+    cluster.hold_predicate = lambda ev: ev.kind in ("PREPARE", "COMMIT")
+    cluster.engines["node1"].on_proposal(proposal_a, peer_id="node1")
+    cluster.engines["node2"].on_proposal(proposal_a, peer_id="node1")
+    cluster.engines["node3"].on_proposal(proposal_b, peer_id="node1")
+    cluster.engines["node4"].on_proposal(proposal_b, peer_id="node1")
+    cluster.hold_predicate = None
+    cluster.release_held()
+
+    # Run past fast retries and multiple slow-probe cycles: split 2-2 must stay STALLED.
+    cluster.run_until(15.0)
+    assert cluster.retry_sent_count["PREPARE"] > 0
+    for nid in ("node1", "node2", "node3", "node4"):
+        assert cluster.engines[nid].state == ConsensusState.STALLED
+        assert cluster.engines[nid].committed_height == 0
+    assert cluster.engines["node1"].locked_block_hash == block_a["block_hash"]
+    assert cluster.engines["node2"].locked_block_hash == block_a["block_hash"]
+    assert cluster.engines["node3"].locked_block_hash == block_b["block_hash"]
+    assert cluster.engines["node4"].locked_block_hash == block_b["block_hash"]
+
+    with pytest.raises(ConsensusError) as exc_info:
+        cluster.engines["node2"].on_proposal(proposal_b, peer_id="node1")
+    assert exc_info.value.code == "PROPOSAL_CONFLICT"
+    assert cluster.engines["node2"].locked_block_hash == block_a["block_hash"]
+    assert 1 in cluster.engines["node2"].get_proposal_equivocations()
+
+
+def test_t19_fixed_leader_down_stalls_without_electing_or_lowering_quorum() -> None:
+    from src.consensus._wire import context_signing_bytes, sign_message
+
+    runtime = ConsensusRuntimeConfig(
+        proposal_timeout_s=2.0,
+        prepare_timeout_s=1.0,
+        commit_timeout_s=1.0,
+        stalled_probe_interval_s=3.0,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=2,
+    )
+    cluster = SimulationCluster(seed=1901, delay_range_s=(0.01, 0.02), runtime=runtime)
+    cluster.start_all()
+
+    block1 = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+    )
+    cluster.engines["node1"].propose_block(block1)
+    cluster.run_until(1.5)
+    for nid in ("node1", "node2", "node3", "node4"):
+        assert cluster.engines[nid].committed_height == 1
+
+    # Take fixed leader node1 offline before height 2 proposal.
+    cluster.offline_nodes.add("node1")
+    req_calls: list[tuple[str, int]] = []
+    for follower_id in ("node2", "node3", "node4"):
+        tr = cluster.transports[follower_id]
+        orig_req = tr.request_proposal
+
+        def _spy(height: int, *, _nid: str = follower_id, _orig: Any = orig_req) -> None:
+            req_calls.append((_nid, height))
+            _orig(height)
+
+        tr.request_proposal = _spy  # type: ignore[method-assign]
+
+    cluster.run_until(10.0)
+    assert all((nid, 2) in req_calls for nid in ("node2", "node3", "node4"))
+    for follower_id in ("node2", "node3", "node4"):
+        eng = cluster.engines[follower_id]
+        assert eng.state == ConsensusState.LEADER_UNAVAILABLE
+        assert eng.committed_height == 1
+        assert eng.target_height == 2
+
+    # A follower attempting to self-elect as proposer at height 2 must be rejected.
+    block2 = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=2,
+        prev_hash=block1["block_hash"],
+        nonce=2,
+    )
+    bad_proposal: dict[str, Any] = {
+        "protocol_version": cluster.context.protocol_version,
+        "chain_id": cluster.context.chain_id,
+        "height": 2,
+        "view": 0,
+        "phase": "PROPOSE",
+        "block_hash": block2["block_hash"],
+        "sender_id": "node2",
+    }
+    bad_proposal["signature"] = sign_message(
+        cluster.private_keys["node2"], context_signing_bytes(bad_proposal)
+    )
+    bad_proposal["block"] = block2
+    with pytest.raises(ConsensusError) as exc_info:
+        cluster.engines["node3"].on_proposal(bad_proposal, peer_id="node2")
+    assert exc_info.value.code == "UNAUTHORIZED_VALIDATOR"
+
+    # Even if 3 followers sign PREPARE without a valid leader proposal, height 2 cannot commit.
+    for follower_id in ("node2", "node3", "node4"):
+        prep = make_signed_vote(
+            context=cluster.context,
+            height=2,
+            phase="PREPARE",
+            block_hash=block2["block_hash"],
+            sender_id=follower_id,
+            private_key_hex=cluster.private_keys[follower_id],
+        )
+        res = cluster.engines["node3"].on_vote(prep, expected_phase="PREPARE", peer_id=follower_id)
+        assert res.outcome == "buffered"
+    assert cluster.engines["node3"].committed_height == 1

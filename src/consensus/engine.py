@@ -7,6 +7,7 @@ buffering, order-independent equivocation evidence collection, and timer-driven 
 
 from __future__ import annotations
 
+import copy
 import random
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -21,6 +22,7 @@ from src.consensus.types import (
     BlockValidatorPort,
     ClockPort,
     ConsensusChainContext,
+    ConsensusRecoveryState,
     ConsensusRuntimeConfig,
     ConsensusState,
     ConsensusStoragePort,
@@ -28,6 +30,7 @@ from src.consensus.types import (
     IngressResult,
     LedgerSnapshotView,
     Phase,
+    ProposalEquivocationEvidence,
     TimerToken,
     VoteEventOutcome,
     VoteEventRecord,
@@ -124,24 +127,40 @@ class ConsensusEngine:
         self._validated_execution: tuple[str, int, Any] | None = None
         self._event_seq = 0
         self._events: list[VoteEventRecord] = []
+        self.proposal_equivocations: dict[int, ProposalEquivocationEvidence] = {}
 
     def start(self) -> None:
         """Load durable recovery state and initialize the active consensus round."""
-        recovery = self.storage.load_recovery_state()
-        snap = recovery.snapshot
-        self.committed_height = snap.committed_height
-        self.target_height = snap.target_height
-        self.tip_hash = snap.tip_hash
-        self.locked_block_hash = recovery.locked_block_hash
         self.active_proposal = None
-        self.own_prepare_vote = recovery.own_prepare_vote
-        self.prepared_certificate = recovery.prepared_certificate
-        self.own_commit_vote = recovery.own_commit_vote
+        self.locked_block_hash = None
+        self.own_prepare_vote = None
+        self.prepared_certificate = None
+        self.own_commit_vote = None
         self._validated_execution = None
         self.retry_count = 0
         self.early_buffer.clear()
 
-        pending = recovery.pending_proposal
+        try:
+            recovery = self.storage.load_recovery_state()
+            snap = recovery.snapshot
+            pending = self._validate_recovery_state(recovery)
+            self.committed_height = snap.committed_height
+            self.target_height = snap.target_height
+            self.tip_hash = snap.tip_hash
+            self.locked_block_hash = recovery.locked_block_hash
+            self.own_prepare_vote = recovery.own_prepare_vote
+            self.prepared_certificate = recovery.prepared_certificate
+            self.own_commit_vote = recovery.own_commit_vote
+        except ConsensusError as exc:
+            if exc.code == "STORAGE_BUSY":
+                raise
+            self.state = ConsensusState.SAFETY_HALT
+            raise ConsensusError(
+                "NODE_HALTED",
+                f"corrupted recovery state: {exc.message}",
+                status_code=503,
+            ) from exc
+
         if pending is not None:
             if self.own_commit_vote is not None:
                 self.active_proposal = pending
@@ -164,9 +183,9 @@ class ConsensusEngine:
                 self.transport.broadcast_vote(self.own_prepare_vote, is_retry=True)
                 return
 
-            # Proposal was persisted (e.g. leader crashed after persist_leader_proposal
-            # before persist_prepare): keep active_proposal=None so on_proposal validates
-            # and persists lock + own PREPARE.
+            # Proposal was persisted without durable lock or own PREPARE (leader crashed
+            # between persist_leader_proposal and persist_prepare): keep active_proposal=None
+            # so on_proposal validates and persists lock + own PREPARE.
             self.state = ConsensusState.WAIT_PROPOSAL
             if self.node_id == self.context.leader_id:
                 self.transport.broadcast_proposal(pending, is_retry=True)
@@ -175,6 +194,120 @@ class ConsensusEngine:
 
         self.state = ConsensusState.WAIT_PROPOSAL
         self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
+
+    def _validate_recovery_state(self, recovery: ConsensusRecoveryState) -> dict[str, Any] | None:
+        """Verify integrity of persisted recovery artifacts before re-broadcasting."""
+        snap = recovery.snapshot
+        pending = recovery.pending_proposal
+        has_round_artifacts = any(
+            item is not None
+            for item in (
+                recovery.locked_block_hash,
+                recovery.own_prepare_vote,
+                recovery.prepared_certificate,
+                recovery.own_commit_vote,
+            )
+        )
+        if pending is None and not has_round_artifacts:
+            return None
+        if pending is None:
+            raise ConsensusError(
+                "INVALID_REQUEST", "recovery lock or vote without pending_proposal"
+            )
+
+        checked_pending = verify_proposal(pending, self.context)
+        if checked_pending["height"] != snap.target_height:
+            raise ConsensusError(
+                "CONTEXT_MISMATCH",
+                (
+                    f"recovery proposal height {checked_pending['height']} "
+                    f"!= target_height {snap.target_height}"
+                ),
+            )
+        if checked_pending["block"]["header"]["prev_hash"] != snap.tip_hash:
+            raise ConsensusError(
+                "INVALID_BLOCK",
+                "recovery proposal prev_hash does not match committed tip_hash",
+            )
+
+        block_hash = checked_pending["block_hash"]
+        if recovery.locked_block_hash is not None and recovery.locked_block_hash != block_hash:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                f"recovery lock {recovery.locked_block_hash} != proposal {block_hash}",
+            )
+        if has_round_artifacts and recovery.locked_block_hash != block_hash:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                "recovery votes/certificate exist without matching durable lock",
+            )
+        if recovery.locked_block_hash is not None and recovery.own_prepare_vote is None:
+            raise ConsensusError(
+                "VOTE_CONFLICT",
+                "recovery durable lock exists without own PREPARE vote",
+            )
+
+        if recovery.own_prepare_vote is not None:
+            prep_vote = verify_vote(
+                recovery.own_prepare_vote,
+                self.context,
+                expected_height=snap.target_height,
+                expected_phase="PREPARE",
+            )
+            if prep_vote["sender_id"] != self.node_id or prep_vote["block_hash"] != block_hash:
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "recovery own PREPARE does not match local node_id or proposal block_hash",
+                )
+
+        if recovery.prepared_certificate is not None:
+            if recovery.own_prepare_vote is None:
+                raise ConsensusError(
+                    "INVALID_CERTIFICATE",
+                    "recovery PreparedCertificate exists without own PREPARE vote",
+                )
+            verify_certificate(
+                recovery.prepared_certificate,
+                self.context,
+                height=snap.target_height,
+                phase="PREPARE",
+                block_hash=block_hash,
+            )
+
+        if recovery.own_commit_vote is not None:
+            if recovery.own_prepare_vote is None or recovery.prepared_certificate is None:
+                raise ConsensusError(
+                    "VOTE_CONFLICT",
+                    "recovery own COMMIT exists without own PREPARE and PreparedCertificate",
+                )
+            commit_vote = verify_vote(
+                recovery.own_commit_vote,
+                self.context,
+                expected_height=snap.target_height,
+                expected_phase="COMMIT",
+            )
+            if commit_vote["sender_id"] != self.node_id or commit_vote["block_hash"] != block_hash:
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "recovery own COMMIT does not match local node_id or proposal block_hash",
+                )
+
+        if self.node_id != self.context.leader_id and recovery.own_prepare_vote is None:
+            raise ConsensusError(
+                "PROPOSAL_CONFLICT",
+                "follower recovery pending_proposal exists without own PREPARE vote",
+            )
+
+        try:
+            exec_res = self.block_validator(checked_pending["block"], snap, self.context)
+        except ConsensusError:
+            raise
+        except Exception as exc:
+            code = getattr(exc, "code", "INVALID_BLOCK")
+            raise ConsensusError(code, str(exc), status_code=422) from exc
+        self._validated_execution = (block_hash, snap.committed_height, exec_res)
+
+        return checked_pending
 
     def propose_block(self, block: Mapping[str, Any]) -> dict[str, Any]:
         """Leader-only entry point: persist signed proposal, broadcast, and process locally."""
@@ -186,6 +319,54 @@ class ConsensusEngine:
             raise ConsensusError("INVALID_REQUEST", "leader private key is not configured")
 
         snap = self.storage.load_snapshot()
+        header = block.get("header") if isinstance(block, Mapping) else None
+        proposed_height = header.get("height") if isinstance(header, Mapping) else None
+        proposed_hash = block.get("block_hash") if isinstance(block, Mapping) else None
+        is_target_round = (
+            isinstance(proposed_height, int)
+            and not isinstance(proposed_height, bool)
+            and proposed_height == snap.target_height
+        )
+        if is_target_round and isinstance(proposed_hash, str):
+            held_hash = (
+                self.locked_block_hash
+                if self.locked_block_hash is not None
+                else (
+                    self.active_proposal["block_hash"] if self.active_proposal is not None else None
+                )
+            )
+            if held_hash is not None and held_hash != proposed_hash:
+                raise ConsensusError(
+                    "PROPOSAL_CONFLICT",
+                    f"height {snap.target_height} already holds proposal/lock {held_hash}",
+                    status_code=409,
+                )
+
+        existing = self.storage.get_proposal(snap.target_height) if is_target_round else None
+        if existing is not None:
+            if not isinstance(proposed_hash, str) or existing["block_hash"] != proposed_hash:
+                raise ConsensusError(
+                    "PROPOSAL_CONFLICT",
+                    (
+                        f"height {snap.target_height} already holds persisted proposal "
+                        f"{existing['block_hash']}"
+                    ),
+                    status_code=409,
+                )
+            persisted = verify_proposal(existing, self.context)
+            if (
+                persisted["height"] != snap.target_height
+                or persisted["block"]["header"]["prev_hash"] != snap.tip_hash
+            ):
+                raise ConsensusError(
+                    "CONTEXT_MISMATCH",
+                    "persisted proposal height/prev_hash does not match snapshot",
+                    status_code=409,
+                )
+            self.transport.broadcast_proposal(persisted, is_retry=True)
+            self.on_proposal(persisted, peer_id=self.node_id)
+            return persisted
+
         proposal = make_signed_proposal(
             context=self.context,
             block=block,
@@ -219,6 +400,7 @@ class ConsensusEngine:
         if self.active_proposal is not None:
             if self.active_proposal["block_hash"] == block_hash:
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
+            self._record_proposal_conflict(height, checked)
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 (
@@ -229,6 +411,7 @@ class ConsensusEngine:
             )
 
         if self.locked_block_hash is not None and self.locked_block_hash != block_hash:
+            self._record_proposal_conflict(height, checked)
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 f"height {height} is durably locked to {self.locked_block_hash}",
@@ -756,6 +939,27 @@ class ConsensusEngine:
 
     def get_events(self) -> list[VoteEventRecord]:
         return list(self._events)
+
+    def get_proposal_equivocations(self) -> dict[int, ProposalEquivocationEvidence]:
+        return dict(self.proposal_equivocations)
+
+    def _record_proposal_conflict(self, height: int, incoming: dict[str, Any]) -> None:
+        if height in self.proposal_equivocations:
+            return
+        existing = self.active_proposal or self.storage.get_proposal(height)
+        if existing is None or existing["block_hash"] == incoming["block_hash"]:
+            return
+        ordered = sorted(
+            (copy.deepcopy(dict(existing)), copy.deepcopy(dict(incoming))),
+            key=lambda item: (item["block_hash"], item["signature"]),
+        )
+        self.proposal_equivocations[height] = ProposalEquivocationEvidence(
+            height=height,
+            view=VIEW_FIXED,
+            leader_id=str(incoming["sender_id"]),
+            proposal_a=ordered[0],
+            proposal_b=ordered[1],
+        )
 
     def _init_vote_sets(self, block_hash: str) -> None:
         self.prepare_votes = VoteSet(

@@ -208,6 +208,17 @@ class EquivocationEvidence:
 
 
 @dataclass(frozen=True)
+class ProposalEquivocationEvidence:
+    """Deterministic pair of conflicting signed leader proposals at the same (height, view)."""
+
+    height: int
+    view: int
+    leader_id: str
+    proposal_a: dict[str, Any]
+    proposal_b: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class ConsensusRecoveryState:
     """Durable state read at startup/recovery for target_height."""
 

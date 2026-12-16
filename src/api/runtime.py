@@ -498,29 +498,33 @@ class NodeRuntime:
                 or engine.active_proposal is not None
             ):
                 return False
-            # Persist-before-send safety: never create a second proposal for the same height.
-            if self.storage.get_proposal(engine.target_height) is not None:
-                return False
-
-            core_snap = _core_snapshot_from_storage(self.storage)
-            proposal_ts = self.clock.now_ms()
-            batch = self.mempool.select_for_proposal(
-                core_snap,
-                self.core_context,
-                timestamp_ms=proposal_ts,
-                now_s=self.clock.monotonic_s(),
-            )
-            if not batch:
-                return False
-
             try:
-                proposal = self.consensus.propose_transactions(batch, timestamp_ms=proposal_ts)
+                # Persist-before-send safety: if a proposal is already saved for target_height
+                # (e.g. persist_prepare hit STORAGE_BUSY before lock/own PREPARE persisted),
+                # retry proposing that exact saved block instead of building a conflicting one.
+                existing = self.consensus.storage_adapter.get_proposal(engine.target_height)
+                if existing is not None:
+                    proposal = self.consensus.propose_block(existing["block"])
+                    tx_count = len(proposal["block"]["transactions"])
+                else:
+                    core_snap = _core_snapshot_from_storage(self.storage)
+                    proposal_ts = self.clock.now_ms()
+                    batch = self.mempool.select_for_proposal(
+                        core_snap,
+                        self.core_context,
+                        timestamp_ms=proposal_ts,
+                        now_s=self.clock.monotonic_s(),
+                    )
+                    if not batch:
+                        return False
+                    proposal = self.consensus.propose_transactions(batch, timestamp_ms=proposal_ts)
+                    tx_count = len(batch)
                 logger.info(
                     "Leader proposed block node=%s height=%s block_hash=%s tx_count=%d",
                     self.node_id,
                     proposal["height"],
                     proposal["block_hash"],
-                    len(batch),
+                    tx_count,
                 )
                 return True
             except (ConsensusError, CoreValidationError, StorageBusyError) as exc:
