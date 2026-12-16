@@ -11,6 +11,9 @@ from typing import Any
 import httpx
 import pytest
 
+from src.api.app import create_app
+from src.api.runtime import NodeRuntime
+from src.api.schemas import NodeId, Transaction
 from src.consensus import (
     ConsensusError,
     ConsensusRuntimeConfig,
@@ -26,12 +29,16 @@ from src.consensus._wire import (
     sha256_hex,
     sign_message,
 )
+from src.network import HttpPeerTransport
+from src.storage import NodeStorage
 from tests.fault._harness import (
+    FaultAsgiRouter,
     build_fault_cluster,
     build_genesis,
     make_signed_tx,
     make_trace,
     wait_until,
+    write_fault_cluster_config,
 )
 
 
@@ -885,5 +892,142 @@ def test_t22_leader_lock_without_own_prepare_halts_safely(tmp_path: Path) -> Non
             assert not any(src == "node1" for src, _dst, _m, _p in cluster.router.request_log)
         finally:
             await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_node_runtime_propose_retry_after_prepare_storage_busy_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T22/W4-P2: NodeRuntime retries persisted proposal after STORAGE_BUSY with 3 nodes."""
+    import src.consensus.engine as engine_module
+
+    validator_keys = {nid: f"{idx + 131:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{221:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    chain_id = "minivoting-w4-runtime-retry"
+    genesis = build_genesis(
+        chain_id,
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+    tx1 = make_signed_tx(
+        chain_id=chain_id,
+        sender_private_key_hex=sender_priv,
+        recipient="d" * 64,
+        amount=18,
+        nonce=1,
+    )
+    runtime_cfg = ConsensusRuntimeConfig(
+        proposal_timeout_s=0.4,
+        prepare_timeout_s=0.25,
+        commit_timeout_s=0.25,
+        stalled_probe_interval_s=0.6,
+        stalled_probe_jitter_s=0.0,
+        max_fast_retries=2,
+    )
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        _, cluster_cfg = write_fault_cluster_config(tmp_path, chain_id, runtime=runtime_cfg)
+        online_nodes: tuple[NodeId, ...] = ("node1", "node2", "node3")
+        port_to_node: dict[int, NodeId] = {
+            cluster_cfg.get_node(nid).port: nid  # type: ignore[misc]
+            for nid in NODE_IDS
+        }
+        router = FaultAsgiRouter(port_to_node)
+        router.offline_nodes.add("node4")
+
+        runtimes: dict[NodeId, NodeRuntime] = {}
+        try:
+            for nid in online_nodes:
+                node_cfg = cluster_cfg.get_node(nid)
+                storage = NodeStorage(node_cfg.db_path, chain_id=chain_id, busy_timeout_ms=2000)
+                transport = HttpPeerTransport(
+                    nid,
+                    cluster_cfg,
+                    transport=router.transport_for(nid),
+                )
+                rt = NodeRuntime.create(
+                    node_id=nid,
+                    private_key_hex=validator_keys[nid],
+                    genesis_record=genesis,
+                    cluster_config=cluster_cfg,
+                    storage=storage,
+                    http_transport=transport,
+                )
+                router.register_app(node_cfg.port, create_app(runtime=rt))
+                runtimes[nid] = rt
+
+            for nid in online_nodes:
+                runtimes[nid].start(loop)
+
+            sign_calls: list[str] = []
+            real_signer = engine_module.make_signed_proposal
+
+            def _spy_signer(**kwargs: Any) -> dict[str, Any]:
+                sign_calls.append(str(kwargs["block"]["block_hash"]))
+                return real_signer(**kwargs)
+
+            monkeypatch.setattr(engine_module, "make_signed_proposal", _spy_signer)
+
+            leader = runtimes["node1"]
+            orig_persist_prepare = leader.consensus.storage_adapter.persist_prepare
+            busy_active = True
+
+            def _guarded_persist_prepare(
+                proposal: dict[str, Any], own_vote: dict[str, Any], base: Any
+            ) -> dict[str, Any]:
+                if busy_active:
+                    raise ConsensusError(
+                        "STORAGE_BUSY", "simulated SQLITE_BUSY on PREPARE", status_code=503
+                    )
+                return orig_persist_prepare(proposal, own_vote, base)
+
+            leader.consensus.storage_adapter.persist_prepare = _guarded_persist_prepare  # type: ignore[method-assign]
+
+            status, submission = leader.submit_transaction(Transaction.model_validate(tx1))
+            assert status == 202
+            assert submission.status == "pending"
+
+            # Leader persisted proposal A in SQLite and peers voted PREPARE, while leader failed
+            # persist_prepare with STORAGE_BUSY and still lacks its own PREPARE vote.
+            await wait_until(
+                lambda: (
+                    leader.storage.get_proposal(1) is not None
+                    and runtimes["node2"].consensus.engine.own_prepare_vote is not None
+                    and runtimes["node3"].consensus.engine.own_prepare_vote is not None
+                ),
+                timeout_s=3.0,
+            )
+            persisted_a = leader.storage.get_proposal(1)
+            assert persisted_a is not None
+            assert leader.consensus.engine.active_proposal is None
+            assert leader.consensus.engine.locked_block_hash is None
+            assert leader.consensus.engine.own_prepare_vote is None
+            assert len(sign_calls) == 1
+            for nid in online_nodes:
+                assert runtimes[nid].storage.load_snapshot().committed_height == 0
+
+            # Even another proposer poll while SQLITE_BUSY persists must not re-sign.
+            assert leader._try_propose_once() is False
+            assert len(sign_calls) == 1
+
+            # Clear transient STORAGE_BUSY: proposer loop retries persisted proposal A cleanly.
+            busy_active = False
+            leader._notify_proposer()
+            await wait_until(
+                lambda: all(
+                    runtimes[nid].storage.load_snapshot().committed_height == 1
+                    for nid in online_nodes
+                ),
+                timeout_s=3.0,
+            )
+            assert len(sign_calls) == 1
+            for nid in online_nodes:
+                assert runtimes[nid].storage.load_snapshot().tip_hash == persisted_a.block_hash
+        finally:
+            for rt in runtimes.values():
+                await rt.aclose()
 
     asyncio.run(_run())
