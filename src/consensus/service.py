@@ -97,12 +97,12 @@ class ConsensusNodeService:
                 )
 
         genesis_model = GenesisRecord.model_validate(raw_genesis)
-        storage.initialize_genesis(genesis_model)
+        storage_adapter = SqliteConsensusStorageAdapter(storage, context)
+        storage_adapter.initialize_genesis(genesis_model)
 
         effective_clock = clock or SystemClock()
         effective_runtime = runtime or runtime_config_from_cluster(cluster_config)
         lock = threading.RLock()
-        storage_adapter = SqliteConsensusStorageAdapter(storage, context)
         transport_adapter = AsyncConsensusTransportAdapter(
             node_id=node_id,
             cluster_config=cluster_config,

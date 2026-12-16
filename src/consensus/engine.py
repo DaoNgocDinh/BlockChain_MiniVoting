@@ -143,6 +143,7 @@ class ConsensusEngine:
         try:
             recovery = self.storage.load_recovery_state()
             snap = recovery.snapshot
+            pending = self._validate_recovery_state(recovery)
             self.committed_height = snap.committed_height
             self.target_height = snap.target_height
             self.tip_hash = snap.tip_hash
@@ -150,7 +151,6 @@ class ConsensusEngine:
             self.own_prepare_vote = recovery.own_prepare_vote
             self.prepared_certificate = recovery.prepared_certificate
             self.own_commit_vote = recovery.own_commit_vote
-            pending = self._validate_recovery_state(recovery)
         except ConsensusError as exc:
             if exc.code == "STORAGE_BUSY":
                 raise
@@ -216,15 +216,15 @@ class ConsensusEngine:
             )
 
         checked_pending = verify_proposal(pending, self.context)
-        if checked_pending["height"] != self.target_height:
+        if checked_pending["height"] != snap.target_height:
             raise ConsensusError(
                 "CONTEXT_MISMATCH",
                 (
                     f"recovery proposal height {checked_pending['height']} "
-                    f"!= target_height {self.target_height}"
+                    f"!= target_height {snap.target_height}"
                 ),
             )
-        if checked_pending["block"]["header"]["prev_hash"] != self.tip_hash:
+        if checked_pending["block"]["header"]["prev_hash"] != snap.tip_hash:
             raise ConsensusError(
                 "INVALID_BLOCK",
                 "recovery proposal prev_hash does not match committed tip_hash",
@@ -246,7 +246,7 @@ class ConsensusEngine:
             prep_vote = verify_vote(
                 recovery.own_prepare_vote,
                 self.context,
-                expected_height=self.target_height,
+                expected_height=snap.target_height,
                 expected_phase="PREPARE",
             )
             if prep_vote["sender_id"] != self.node_id or prep_vote["block_hash"] != block_hash:
@@ -264,7 +264,7 @@ class ConsensusEngine:
             verify_certificate(
                 recovery.prepared_certificate,
                 self.context,
-                height=self.target_height,
+                height=snap.target_height,
                 phase="PREPARE",
                 block_hash=block_hash,
             )
@@ -278,7 +278,7 @@ class ConsensusEngine:
             commit_vote = verify_vote(
                 recovery.own_commit_vote,
                 self.context,
-                expected_height=self.target_height,
+                expected_height=snap.target_height,
                 expected_phase="COMMIT",
             )
             if commit_vote["sender_id"] != self.node_id or commit_vote["block_hash"] != block_hash:

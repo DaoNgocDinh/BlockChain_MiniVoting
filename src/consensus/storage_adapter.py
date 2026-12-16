@@ -15,6 +15,7 @@ from pydantic import ValidationError as PydanticValidationError
 from src.api.schemas import (
     AccountState,
     FinalizedBlock,
+    GenesisRecord,
     PreparedCertificate,
     Proposal,
     Vote,
@@ -56,6 +57,10 @@ def _map_storage_error(exc: Exception) -> ConsensusError:
         return ConsensusError("INVALID_REQUEST", str(exc), status_code=422)
     if isinstance(exc, ValueError):
         return ConsensusError("INVALID_REQUEST", str(exc), status_code=422)
+    if isinstance(exc, KeyError):
+        return ConsensusError(
+            "NODE_HALTED", f"missing storage metadata key: {exc}", status_code=503
+        )
     return ConsensusError("NODE_HALTED", str(exc), status_code=503)
 
 
@@ -83,6 +88,7 @@ class SqliteConsensusStorageAdapter:
             StorageConflictError,
             PydanticValidationError,
             ValueError,
+            KeyError,
         ) as exc:
             raise _map_storage_error(exc) from exc
 
@@ -102,6 +108,11 @@ class SqliteConsensusStorageAdapter:
             tip_hash=view.tip_hash,
             state_hash=view.state_hash,
             accounts=accounts,
+        )
+
+    def initialize_genesis(self, genesis_record: GenesisRecord) -> LedgerSnapshotView:
+        return self._run(
+            lambda: snapshot_view_from_any(self.storage.initialize_genesis(genesis_record))
         )
 
     def load_snapshot(self) -> LedgerSnapshotView:

@@ -296,6 +296,11 @@ def test_t22_crash_after_persist_commit_before_send_replays_exact_bytes(tmp_path
         try:
             loop = asyncio.get_running_loop()
             cluster.router.offline_nodes.add("node4")
+            # Drop peer COMMIT deliveries to node2 before _crash_on_commit triggers so
+            # in-flight ASGI COMMIT requests cannot commit node2 under heavy CPU load.
+            cluster.router.drop_predicate = (
+                lambda _src, dst, req: dst == "node2" and req.url.path == "/peer/commit"
+            )
 
             commit_crashed = False
             orig_broadcast = cluster.services["node2"].engine.transport.broadcast_vote
@@ -332,6 +337,7 @@ def test_t22_crash_after_persist_commit_before_send_replays_exact_bytes(tmp_path
             await cluster.services["node2"].aclose()
             await cluster.transports["node2"].aclose()
 
+            cluster.router.drop_predicate = None
             cluster.router.offline_nodes.remove("node2")
             reopened = cluster.reopen_node("node2", start=False)
             replayed_votes: list[tuple[dict[str, Any], bool]] = []
@@ -439,6 +445,10 @@ def test_t22_corrupted_sqlite_recovery_halts_node_safely(tmp_path: Path) -> None
             assert exc_info.value.code == "NODE_HALTED"
             assert exc_info.value.status_code == 503
             assert reopened.engine.state == ConsensusState.SAFETY_HALT
+            assert reopened.engine.locked_block_hash is None
+            assert reopened.engine.own_prepare_vote is None
+            assert reopened.engine.prepared_certificate is None
+            assert reopened.engine.own_commit_vote is None
 
             with pytest.raises(ConsensusError) as status_exc:
                 reopened.get_node_status()
@@ -663,6 +673,58 @@ def test_t22_tampered_leader_pending_proposal_halts_without_broadcasting(
             assert exc_info.value.status_code == 503
             assert reopened.engine.state == ConsensusState.SAFETY_HALT
             assert not any(src == "node1" for src, _dst, _m, _p in cluster.router.request_log)
+        finally:
+            await cluster.aclose()
+
+    asyncio.run(_run())
+
+
+def test_t22_missing_node_metadata_key_halts_node_safely(tmp_path: Path) -> None:
+    """T22/T26: Missing required node_metadata key in SQLite halts node safely (503)."""
+    validator_keys = {nid: f"{idx + 101:064x}" for idx, nid in enumerate(NODE_IDS)}
+    sender_priv = f"{218:064x}"
+    sender_addr = sha256_hex(bytes.fromhex(public_key_from_private_hex(sender_priv)))
+    genesis = build_genesis(
+        "minivoting-w4-t22-missing-meta",
+        validator_keys,
+        [{"address": sender_addr, "balance": 100, "nonce": 0}],
+    )
+
+    async def _run() -> None:
+        cluster = build_fault_cluster(tmp_path, genesis, validator_keys, seed=2207)
+        try:
+            loop = asyncio.get_running_loop()
+            await cluster.services["node2"].aclose()
+            await cluster.transports["node2"].aclose()
+
+            db_path = cluster.cluster_config.get_node("node2").db_path
+            cluster.router.request_log.clear()
+            reopened = cluster.reopen_node("node2", start=False)
+
+            with sqlite3.connect(str(db_path)) as conn:
+                conn.execute("DELETE FROM node_metadata WHERE key = 'committed_height'")
+                conn.commit()
+
+            with pytest.raises(ConsensusError) as exc_info:
+                reopened.start(loop)
+            assert exc_info.value.code == "NODE_HALTED"
+            assert exc_info.value.status_code == 503
+            assert reopened.engine.state == ConsensusState.SAFETY_HALT
+            assert reopened.engine.locked_block_hash is None
+            assert reopened.engine.own_prepare_vote is None
+            assert reopened.engine.prepared_certificate is None
+            assert reopened.engine.own_commit_vote is None
+            with pytest.raises(ConsensusError) as status_exc:
+                reopened.get_node_status()
+            assert status_exc.value.code == "NODE_HALTED"
+            assert not any(src == "node2" for src, _dst, _m, _p in cluster.router.request_log)
+
+            # Reopening a fresh service against an already corrupted node_metadata table
+            # also translates KeyError into NODE_HALTED (503) rather than leaking KeyError.
+            with pytest.raises(ConsensusError) as create_exc:
+                cluster.reopen_node("node2", start=False)
+            assert create_exc.value.code == "NODE_HALTED"
+            assert create_exc.value.status_code == 503
         finally:
             await cluster.aclose()
 
