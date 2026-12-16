@@ -2,7 +2,7 @@
 
 - **Tác giả:** TV1 (`@CaoDucDao`)
 - **Review:** TV2 (`@germnguyen` — hash, validity, serialization); TV3 (`@pvduc05` — persistence & recovery interface)
-- **Trạng thái:** Bản nháp W5 (`Refs #17`) bám sát mã nguồn thực tế của `src/core` tại PR #30 (đã merge `main`), PR #36 (W2, đang review) và các nhánh chuẩn bị W3/W4. Các mục tích hợp 4 tiến trình thật và crash SQLite (`T11`, `T23`) vẫn được ghi nhận rõ là chưa chạy nghiệm thu cuối.
+- **Trạng thái:** Hoàn thiện nội dung chính W5 (`Refs #17`), đối chiếu trực tiếp mã nguồn đã hợp nhất trên `main` (`9fa5b2c`: gồm PR `#30`, `#36`, `#37`, `#39` của TV1 cùng `#34`, `#38`, `#40` của nhóm). Mục benchmark/thực nghiệm và commit release cuối sẽ được cập nhật khi cả nhóm chốt W5/W6.
 
 ---
 
@@ -65,19 +65,19 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 3. Cài đặt thực tế và ví dụ tái hiện
 
-### 3.1. Bố cục mã nguồn `src/core` theo trạng thái nhánh
+### 3.1. Bố cục mã nguồn `src/core` (đã hợp nhất trên `main`)
 
-| File | Vai trò chính | Trạng thái Git |
+| File | Vai trò chính | PR đã merge `main` |
 |---|---|---|
-| `src/core/primitives.py` | Kiểu v1, `ValidationError(code)`, `api_error_code()` | Đã merge (`#30`); mở rộng mã lỗi tại PR `#36` |
-| `src/core/canonical.py` | `parse_strict_json`, `canonical_bytes`, `sha256_hex`, `signing_bytes` | Đã merge (`#30`) |
-| `src/core/models.py` | Validate `AccountState`, `Transaction`, `BlockHeader`, `Block`, `signed_context` | Đã merge (`#30`); chuẩn hóa lỗi tại PR `#36` |
-| `src/core/genesis.py`, `keys.py`, `dev_genesis.py` | Validate/sinh genesis công khai, đối chiếu khóa node với registry | Đã merge (`#30`) |
-| `src/core/signing.py` | `sign_message`, `verify_signature`, `build_signed_transaction` | PR `#36` (W2, CI xanh) |
-| `src/core/execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` | PR `#36` (W2, CI xanh) |
-| `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), không lộ private key | PR `#36` (W2, CI xanh) |
-| `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định, đối chiếu sau commit | Nhánh chuẩn bị W3 (`feat/core-w3-mempool`) |
-| `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, phát hiện `CORRUPTED_LEDGER` | Nhánh chuẩn bị W4 (`feat/core-w4-recovery`) |
+| `src/core/primitives.py` | Kiểu v1, `ValidationError(code)`, `api_error_code()` (gồm `UNAUTHORIZED_VALIDATOR`, `PENDING_CONFLICT`, `MEMPOOL_FULL`) | `#30`, `#36`, `#37` |
+| `src/core/canonical.py` | `parse_strict_json`, `canonical_bytes`, `sha256_hex`, `signing_bytes` | `#30` |
+| `src/core/models.py` | Validate `AccountState`, `Transaction`, `BlockHeader`, `Block`, `signed_context` (chuẩn hóa `INVALID_SCHEMA`) | `#30`, `#36` |
+| `src/core/genesis.py`, `keys.py`, `dev_genesis.py` | Validate/sinh genesis công khai, đối chiếu khóa node với registry | `#30` |
+| `src/core/signing.py` | `sign_message`, `verify_signature`, `build_signed_transaction` | `#36` |
+| `src/core/execution.py` | `ChainContext`, `LedgerSnapshot`, `ExecutionResult`, `verify_transaction`, `execute_block`, `validate_block`, `build_block` (kiểm `max_block_bytes`) | `#36`, `#37` |
+| `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), giới hạn đọc HTTP 64 KiB, không lộ private key | `#36`, `#37` |
+| `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định theo kích thước `Block` thật (`build_block`), đối chiếu sau commit | `#37` |
+| `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, chuẩn hóa mọi sai lệch snapshot về `CORRUPTED_LEDGER` | `#39` |
 
 ### 3.2. Ví dụ tái hiện công khai (Fixture & Ví CLI)
 - **Đối chiếu test vector công khai (`docs/fixtures/wire-v1.json`):** Genesis mẫu có `chain_id = "minivoting-wire-test-1"`, `genesis_hash = 73f1c186...c24d376`, giao dịch Alice (số dư 100) chuyển 20 coin với `nonce = 1` tạo `tx_id = 3fe169de...af529f3`, sau thực thi Alice còn `balance = 80, nonce = 1`, người nhận có `balance = 20, nonce = 0`, `state_hash = c3539664...462042a5`, `block_hash = 4aa84739...69eed930`. Bộ unit test đối chiếu khớp từng byte canonical và chữ ký Ed25519 của cả 4 domain.
@@ -100,22 +100,28 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 4. Bằng chứng kiểm thử
 
-| Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng |
-|---|---|---|
-| **T01** | Xáo thứ tự khóa đệ quy & khoảng trắng không đổi canonical bytes/hash | **Pass (unit — đã merge `main` PR `#30`):** `tests/unit/test_core_wire_fixture.py` |
-| **T02** | Sửa chữ ký, sửa `amount`/`tx_id` hoặc ký nhầm khóa bị chặn (`INVALID_SIGNATURE`) | **Pass (unit — PR `#36`):** `tests/unit/test_core_signing.py` |
-| **T03** | Amount `0`, âm, `float`, `bool`, vượt `2^53 - 1` bị loại | **Pass (unit — PR `#36`):** `tests/unit/test_core_primitives.py`, `test_core_execution.py` |
-| **T04** | Giao dịch sai `chain_id` bị chặn (`WRONG_CHAIN`) | **Pass (unit — PR `#36`):** `tests/unit/test_core_signing.py` |
-| **T05** | Gửi lại giao dịch đã commit trả `already-known`/`committed`, không áp dụng lặp | **Pass (unit — nhánh `feat/core-w3-mempool`):** `tests/unit/test_core_mempool.py` *(chờ tích hợp end-to-end với TV3)* |
-| **T06** | Sai nonce, replay giao dịch đã commit, chi vượt số dư bị chặn | **Pass (unit — PR `#36`):** `tests/unit/test_core_execution.py` |
-| **T07** | Hai giao dịch cùng sender trong 1 block có tổng vượt số dư bị chặn ở giao dịch thứ 2 | **Pass (unit — PR `#36`):** `tests/unit/test_core_execution.py` |
-| **T08** | Block sai `prev_hash`, sai `height` hoặc sai `proposer_id` bị chặn | **Pass (unit — PR `#36`):** `tests/unit/test_core_execution.py` |
-| **T09** | Block có `state_hash` sai khác kết quả tái thực thi bị chặn (`STATE_HASH_MISMATCH`) | **Pass (unit — PR `#36`):** `tests/unit/test_core_execution.py` |
-| **T14 (phần core)** | Chữ ký không tái sử dụng chéo domain `TX`/`PROPOSE`/`PREPARE`/`COMMIT`, `height`, `chain_id` | **Pass (unit — PR `#36`):** `tests/unit/test_core_signing.py` |
-| **T23** | Crash SQLite trước/trong/sau giao dịch commit nguyên tử | **Not run (chờ tích hợp W3/W4 với `src/storage` của TV3)** |
-| **T26** | Phát hiện DB/block lịch sử bị sửa lén khi replay từ genesis (`CORRUPTED_LEDGER`) | **Pass (fault test thuần — nhánh `feat/core-w4-recovery`):** `tests/fault/test_core_recovery_and_tamper.py` *(chờ nối kiểm chứng trên file SQLite thật với TV3)* |
+Toàn bộ các kịch bản dưới đây đã hợp nhất và chạy đạt trên `main` (từ commit `504155a` / `9fa5b2c`):
 
-*(Lưu ý: Trên `main` hiện tại mới merge phần W1; kết quả `151/151 passed` ghi nhận trên nhánh PR `#36` tại commit `2f03f7e`. Bảng này sẽ được cập nhật lại theo đúng **commit release cuối cùng** sau khi hoàn tất tích hợp toàn nhóm ở W5/W6.)*
+| Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng trên `main` |
+|---|---|---|
+| **T01** | Xáo thứ tự khóa đệ quy & khoảng trắng không đổi canonical bytes/hash | **Pass (PR `#30`):** `tests/unit/test_core_wire_fixture.py` |
+| **T02** | Sửa chữ ký, sửa `amount`/`tx_id` hoặc ký nhầm khóa bị chặn (`INVALID_SIGNATURE`) | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |
+| **T03** | Amount `0`, âm, `float`, `bool`, vượt `2^53 - 1` bị loại | **Pass (PR `#36`):** `tests/unit/test_core_primitives.py`, `test_core_execution.py` |
+| **T04** | Giao dịch sai `chain_id` bị chặn (`WRONG_CHAIN`) | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |
+| **T05** | Gửi lại giao dịch đã commit trả `already-known`/`committed`, không áp dụng lặp | **Pass (PR `#37`, `#38`):** `tests/unit/test_core_mempool.py`, `tests/integration/test_core_mempool_and_committed_state.py`, `tests/integration/test_four_node_e2e.py` |
+| **T06** | Sai nonce, replay giao dịch đã commit, chi vượt số dư bị chặn | **Pass (PR `#36`):** `tests/unit/test_core_execution.py` |
+| **T07** | Hai giao dịch cùng sender trong 1 block có tổng vượt số dư bị chặn ở giao dịch thứ 2 | **Pass (PR `#36`):** `tests/unit/test_core_execution.py` |
+| **T08** | Block sai `prev_hash`, sai `height` hoặc sai `proposer_id` bị chặn | **Pass (PR `#36`, `#37`):** `tests/unit/test_core_execution.py` |
+| **T09** | Block có `state_hash` sai khác kết quả tái thực thi bị chặn (`STATE_HASH_MISMATCH`) | **Pass (PR `#36`):** `tests/unit/test_core_execution.py` |
+| **T14 (phần core)** | Chữ ký không tái sử dụng chéo domain `TX`/`PROPOSE`/`PREPARE`/`COMMIT`, `height`, `chain_id` | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |
+| **T23** | Crash trước/giữa/sau giao dịch SQLite (gồm cả trigger rollback và tiến trình con dừng đột ngột bằng `os._exit` tại lệnh `UPDATE node_metadata`) | **Pass (PR `#39`):** `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
+| **T26** | Phát hiện sửa trực tiếp `node_metadata.state_hash`, `accounts.balance`, `blocks.block_json` hoặc xóa block lịch sử (`CORRUPTED_LEDGER`) | **Pass (PR `#39`):** `tests/fault/test_core_recovery_and_tamper.py`, `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
+
+Lệnh tái hiện bộ kiểm thử phần lõi và phục hồi:
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit tests/fault/test_core_recovery_and_tamper.py tests/fault/test_core_sqlite_crash_and_corruption.py tests/fault/test_core_sqlite_process_crash.py tests/integration/test_core_mempool_and_committed_state.py -q
+node scripts/verify-wire-v1.mjs
+```
 
 ---
 
@@ -123,5 +129,5 @@ Khi thực thi một block gồm `k` giao dịch:
 
 - Bản lõi không có phí giao dịch, không phát hành coin sau genesis, không hỗ trợ smart contract và không dùng Merkle proof (chỉ dùng `tx_list_hash` trên danh sách đầy đủ theo phạm vi môn học).
 - Mempool MVP giới hạn tối đa **1 giao dịch pending mỗi tài khoản** (chưa mở rộng hàng đợi future nonce), trong khi `execute_block` vẫn hỗ trợ đầy đủ nhiều giao dịch liên tiếp của cùng sender trong một block.
-- Thư viện chuẩn Python không có sẵn Ed25519 nên `src/core` sử dụng dependency trực tiếp `cryptography==50.0.2` (đã chốt pin cùng TV3).
-- Phần kiểm chứng tích hợp 4 tiến trình thật (`T11`, `T27`, `T28`), crash đĩa SQLite (`T23`) và hỗ trợ sinh tập giao dịch benchmark (W5) sẽ được bổ sung sau khi các PR W2–W3 của TV1, TV2 và TV3 hợp nhất trên `main`.
+- Thư viện chuẩn Python không có sẵn Ed25519 nên `src/core` sử dụng dependency trực tiếp `cryptography==50.0.2` (đã chốt trong `requirements-lock.txt`).
+- Phần hỗ trợ tập giao dịch hợp lệ/không hợp lệ cho workload benchmark (W5, phối hợp TV4) và chốt commit release cuối (W6) sẽ được cập nhật thêm vào bảng bằng chứng sau khi chạy thực nghiệm toàn nhóm.
