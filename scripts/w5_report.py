@@ -152,7 +152,7 @@ def figure(path, title, subtitle, items, height):
         *items,
         "</svg>",
     ]
-    path.write_text("\n".join(content) + "\n", encoding="utf-8")
+    path.write_text("\n".join(content) + "\n", encoding="utf-8", newline="\n")
 
 
 def performance(out, summary, stamp):
