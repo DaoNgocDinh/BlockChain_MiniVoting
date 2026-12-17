@@ -1,0 +1,22 @@
+vite v6.3.5 building for production...
+transforming...
+✓ 35 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.46 kB │ gzip:  0.30 kB
+dist/assets/index-Dm5Dzw1h.css    7.78 kB │ gzip:  2.48 kB
+dist/assets/index-DTMNBpZt.js   227.07 kB │ gzip: 72.28 kB
+✓ built in 1.29s
+  ➜  Local:   http://127.0.0.1:54706/
+8:41:33 PM [vite] http proxy error: /status
+Error: connect ECONNREFUSED 127.0.0.1:54680
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2021:16)
+8:41:33 PM [vite] http proxy error: /health
+Error: connect ECONNREFUSED 127.0.0.1:54680
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2021:16)
+8:41:33 PM [vite] http proxy error: /health
+Error: connect ECONNREFUSED 127.0.0.1:54681
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2021:16)
+8:41:33 PM [vite] http proxy error: /status
+Error: connect ECONNREFUSED 127.0.0.1:54681
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2021:16)

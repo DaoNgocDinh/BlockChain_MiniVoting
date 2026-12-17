@@ -1,0 +1,326 @@
+{
+  "run_id": "20261217-204020-343144-2ab758cc",
+  "commit": "2ab758ccd7538a8135c9d39da9c749a2fb62b89f",
+  "dirty": false,
+  "runner": "DaoNgocDinh",
+  "started_at": "2026-12-17T20:40:20.430+07:00",
+  "load": {
+    "seed": 42,
+    "count": 6,
+    "interval_ms": 250,
+    "max_amount": 25
+  },
+  "command": [
+    "python",
+    "-m",
+    "scripts.w4_regression",
+    "--runner",
+    "DaoNgocDinh",
+    "--ui"
+  ],
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "python": "3.14.7",
+    "packages": {
+      "pytest": "8.3.5",
+      "httpx": "0.28.1",
+      "cryptography": "50.0.2",
+      "fastapi": "0.115.12",
+      "uvicorn": "0.34.2"
+    },
+    "node": "v24.21.0",
+    "ram_bytes": 16312393728
+  },
+  "matrix": "docs/test-matrix.md",
+  "log": "pytest.txt",
+  "ended_at": "2026-12-17T20:41:46.038+07:00",
+  "pytest_exit": 0,
+  "collection_errors": [],
+  "cases": {
+    "T01": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_wire_fixture.py::test_t01_key_order_does_not_change_canonical_bytes_or_hash": "pass",
+        "tests/unit/test_core_wire_fixture.py::test_t01_whitespace_and_key_order_in_raw_json_are_irrelevant": "pass"
+      }
+    },
+    "T02": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_signing.py::test_t02_flipped_signature_byte_is_rejected": "pass",
+        "tests/unit/test_core_signing.py::test_t02_amount_changed_with_recomputed_tx_id_is_rejected": "pass",
+        "tests/unit/test_core_signing.py::test_t02_signature_by_another_key_is_rejected": "pass",
+        "tests/unit/test_core_signing.py::test_t02_tx_id_tamper_is_rejected": "pass"
+      }
+    },
+    "T03": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_execution.py::test_t03_invalid_amount_is_rejected_before_execution[0]": "pass",
+        "tests/unit/test_core_execution.py::test_t03_invalid_amount_is_rejected_before_execution[-5]": "pass",
+        "tests/unit/test_core_execution.py::test_t03_invalid_amount_is_rejected_before_execution[2.5]": "pass",
+        "tests/unit/test_core_execution.py::test_t03_invalid_amount_is_rejected_before_execution[True]": "pass",
+        "tests/unit/test_core_execution.py::test_t03_invalid_amount_is_rejected_before_execution[9007199254740992]": "pass"
+      }
+    },
+    "T04": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_signing.py::test_t04_transaction_signed_for_other_chain_is_rejected": "pass"
+      }
+    },
+    "T05": {
+      "result": "pass",
+      "tests": {
+        "tests/integration/test_core_mempool_and_committed_state.py::test_t05_t11_mempool_proposer_consensus_cert_and_atomic_sqlite_commit": "pass",
+        "tests/integration/test_four_node_e2e.py::test_four_real_processes_leader_and_follower_e2e_commit_and_idempotency": "pass",
+        "tests/unit/test_core_mempool.py::test_t05_committed_retry_returns_already_known_committed_and_never_reapplies": "pass"
+      }
+    },
+    "T06": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_execution.py::test_t06_nonce_gap_is_rejected[2]": "pass",
+        "tests/unit/test_core_execution.py::test_t06_nonce_gap_is_rejected[5]": "pass",
+        "tests/unit/test_core_execution.py::test_t06_replay_of_committed_transaction_is_rejected": "pass",
+        "tests/unit/test_core_execution.py::test_t06_overspend_is_rejected": "pass",
+        "tests/unit/test_core_execution.py::test_t06_unknown_sender_has_zero_balance": "pass"
+      }
+    },
+    "T07": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_execution.py::test_t07_cumulative_overspend_in_one_block_is_rejected": "pass",
+        "tests/unit/test_core_execution.py::test_t07_same_nonce_twice_in_one_block_is_rejected": "pass"
+      }
+    },
+    "T08": {
+      "result": "pass",
+      "tests": {
+        "tests/simulation/test_consensus_simulation.py::test_t08_bad_prev_hash_or_height_proposal_creates_no_prepare": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[height-2-BAD_HEIGHT-INVALID_BLOCK]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[prev_hash-1111111111111111111111111111111111111111111111111111111111111111-BAD_PREV_HASH-INVALID_BLOCK]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[proposer_id-node2-BAD_PROPOSER-UNAUTHORIZED_VALIDATOR]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[state_hash-2222222222222222222222222222222222222222222222222222222222222222-STATE_HASH_MISMATCH-INVALID_BLOCK]": "pass"
+      }
+    },
+    "T09": {
+      "result": "pass",
+      "tests": {
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[height-2-BAD_HEIGHT-INVALID_BLOCK]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[prev_hash-1111111111111111111111111111111111111111111111111111111111111111-BAD_PREV_HASH-INVALID_BLOCK]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[proposer_id-node2-BAD_PROPOSER-UNAUTHORIZED_VALIDATOR]": "pass",
+        "tests/unit/test_core_execution.py::test_t08_t09_header_commitments_are_enforced[state_hash-2222222222222222222222222222222222222222222222222222222222222222-STATE_HASH_MISMATCH-INVALID_BLOCK]": "pass"
+      }
+    },
+    "T10": {
+      "result": "pass",
+      "tests": {
+        "tests/simulation/test_consensus_simulation.py::test_t10_two_prepares_do_not_commit_and_two_commits_do_not_decide": "pass",
+        "tests/simulation/test_wire_fixture_verification.py::test_t10_certificate_requires_at_least_three_distinct_validators": "pass"
+      }
+    },
+    "T11": {
+      "result": "pass",
+      "tests": {
+        "tests/integration/test_consensus_three_phase_real.py::test_t11_three_phase_real_sqlite_httpx_and_idempotent_certificate": "pass",
+        "tests/integration/test_core_mempool_and_committed_state.py::test_t05_t11_mempool_proposer_consensus_cert_and_atomic_sqlite_commit": "pass",
+        "tests/integration/test_four_node_e2e.py::test_four_real_processes_leader_and_follower_e2e_commit_and_idempotency": "pass"
+      }
+    },
+    "T12": {
+      "result": "pass",
+      "tests": {
+        "tests/simulation/test_consensus_simulation.py::test_t12_hundred_duplicate_votes_from_one_sender_count_once": "pass"
+      }
+    },
+    "T13": {
+      "result": "pass",
+      "tests": {
+        "tests/simulation/test_consensus_simulation.py::test_t13_and_t14_simulation_rejects_forged_and_wrong_context_votes": "pass",
+        "tests/simulation/test_wire_fixture_verification.py::test_t13_rejects_unknown_sender_and_invalid_signature": "pass"
+      }
+    },
+    "T14": {
+      "result": "pass",
+      "tests": {
+        "tests/simulation/test_consensus_simulation.py::test_t13_and_t14_simulation_rejects_forged_and_wrong_context_votes": "pass",
+        "tests/simulation/test_wire_fixture_verification.py::test_t14_rejects_cross_phase_chain_height_view_and_version_confusion": "pass",
+        "tests/unit/test_core_signing.py::test_t14_signature_cannot_be_replayed_across_phase_or_domain": "pass"
+      }
+    },
+    "T15": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t15_real_out_of_order_early_votes_pull_proposal_and_commit": "pass",
+        "tests/integration/test_network_transport.py::test_early_vote_buffer_guards_duplicates_equivocation_and_capacity_t15_t30": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t15_out_of_order_commits_before_proposal_and_prepare_never_commit_early": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t15_and_t30_early_vote_buffer_is_bounded_and_deduplicated": "pass"
+      }
+    },
+    "T16": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t16_real_leader_equivocation_splits_locks_and_stalls_honest_nodes": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t16_leader_equivocation_records_evidence_and_preserves_lock": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t16_split_vote_from_competing_leader_proposals_stalls_safely": "pass"
+      }
+    },
+    "T17": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t17_real_follower_double_sign_persisted_and_excluded_from_quorum[PREPARE-A_then_B]": "pass",
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t17_real_follower_double_sign_persisted_and_excluded_from_quorum[PREPARE-B_then_A]": "pass",
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t17_real_follower_double_sign_persisted_and_excluded_from_quorum[COMMIT-A_then_B]": "pass",
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t17_real_follower_double_sign_persisted_and_excluded_from_quorum[COMMIT-B_then_A]": "pass",
+        "tests/fault/test_consensus_equivocation_and_split_vote.py::test_t17_early_buffer_equivocation_and_offline_honest_stall": "pass",
+        "tests/integration/test_storage_sqlite.py::test_equivocation_evidence_order_independent_and_idempotent_t17": "pass"
+      }
+    },
+    "T18": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t18_one_follower_offline_quorum_three_of_four_commits[asyncio]": "pass",
+        "tests/integration/test_four_node_e2e.py::test_three_of_four_quorum_commits_with_one_follower_offline": "pass"
+      }
+    },
+    "T19": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t19_fixed_leader_down_enters_leader_unavailable_and_recovers": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t19_fixed_leader_offline_stalls_without_leader_election[asyncio]": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t19_fixed_leader_down_stalls_without_electing_or_lowering_quorum": "pass"
+      }
+    },
+    "T20": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t20_two_two_partition_blocks_commits_then_heals_and_commits[asyncio]": "pass"
+      }
+    },
+    "T21": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t21_three_one_partition_commits_and_isolated_follower_syncs_after_heal[asyncio]": "pass"
+      }
+    },
+    "T22": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_crash_after_persist_prepare_before_send_replays_exact_bytes": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_crash_after_persist_commit_before_send_replays_exact_bytes": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_corrupted_sqlite_recovery_halts_node_safely": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_crash_after_persist_commit_dual_retransmits_for_lagging_peer": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_schema_broken_sqlite_recovery_json_halts_node_safely": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_tampered_leader_pending_proposal_halts_without_broadcasting": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_missing_node_metadata_key_halts_node_safely": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_propose_retry_after_prepare_storage_busy_reuses_proposal_and_blocks_conflict": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_leader_lock_without_own_prepare_halts_safely": "pass",
+        "tests/fault/test_consensus_leader_fault_and_recovery.py::test_t22_node_runtime_propose_retry_after_prepare_storage_busy_commits": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t22_restart_preserves_lock_and_rebroadcasts_exact_signed_vote_bytes[asyncio]": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t22_crash_after_persist_commit_before_send_recovers_and_commits": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t22_corrupted_recovery_vote_or_lock_halts_without_broadcasting": "pass"
+      }
+    },
+    "T23": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_core_sqlite_crash_and_corruption.py::test_t23_crash_before_mid_and_after_sqlite_atomic_commit": "pass",
+        "tests/fault/test_core_sqlite_process_crash.py::test_t23_abrupt_process_termination_recovers_atomically[before_apply]": "pass",
+        "tests/fault/test_core_sqlite_process_crash.py::test_t23_abrupt_process_termination_recovers_atomically[mid_tx]": "pass",
+        "tests/fault/test_core_sqlite_process_crash.py::test_t23_abrupt_process_termination_recovers_atomically[after_apply]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t23_runtime_restart_after_mid_commit_rollback_and_post_commit_redelivery[asyncio]": "pass"
+      }
+    },
+    "T24": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t24_lagging_follower_catches_up_multi_block_real_processes": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_sync_finally_recovers_from_storage_busy_and_reports_node_halted[asyncio]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p1_sync_storage_unavailable_keeps_safety_halt_and_storage_busy_recovers[asyncio]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p1_concurrent_propose_vote_and_fetched_proposal_blocked_during_sync[asyncio]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_verified_gap_never_reports_synced_until_missing_block_commits[asyncio]": "pass"
+      }
+    },
+    "T25": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t25_rejects_longer_chain_with_forged_or_insufficient_certificate[asyncio]": "pass"
+      }
+    },
+    "T26": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_core_recovery_and_tamper.py::test_t26_debited_balance_without_committed_block_is_detected": "pass",
+        "tests/fault/test_core_recovery_and_tamper.py::test_t26_tampered_stored_state_hash_is_detected": "pass",
+        "tests/fault/test_core_recovery_and_tamper.py::test_t26_tampered_historical_block_in_local_storage_is_detected": "pass",
+        "tests/fault/test_core_recovery_and_tamper.py::test_t26_missing_middle_block_or_truncated_chain_is_detected": "pass",
+        "tests/fault/test_core_sqlite_crash_and_corruption.py::test_t26_direct_sqlite_tampering_is_caught_on_startup": "pass",
+        "tests/fault/test_core_sqlite_process_crash.py::test_t26_verify_snapshot_integrity_normalizes_malformed_accounts_to_corrupted_ledger": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t26_local_sqlite_tampering_halts_node_runtime_on_startup[inflate_account_balance]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t26_local_sqlite_tampering_halts_node_runtime_on_startup[tamper_metadata_state_hash]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t26_local_sqlite_tampering_halts_node_runtime_on_startup[strip_certificate_signature]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t26_local_sqlite_tampering_halts_node_runtime_on_startup[delete_committed_tx_index]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_startup_integrity_reraises_storage_busy_without_halting[asyncio]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_blocks_timestamp_ms_triggers_safety_halt": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_genesis_state_hash_triggers_safety_halt": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_committed_tx_json_triggers_safety_halt[empty_object]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_committed_tx_json_triggers_safety_halt[malformed_json]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_committed_tx_json_triggers_safety_halt[mutated_amount]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_t26_tampered_committed_tx_json_triggers_safety_halt[swapped_two_txs_in_same_block]": "pass",
+        "tests/integration/test_storage_sqlite.py::test_apply_committed_block_overrides_conflicting_local_lock_t26": "pass"
+      }
+    },
+    "T27": {
+      "result": "pass",
+      "tests": {
+        "tests/integration/test_tv4_w4.py::test_t27_reproducible_workload_and_four_ledgers": "pass"
+      },
+      "artifacts": [
+        "T27/events.jsonl",
+        "T27/genesis.json",
+        "T27/plan.json",
+        "T27/topology.json"
+      ]
+    },
+    "T28": {
+      "result": "pass",
+      "tests": {
+        "tests/integration/test_four_node_e2e.py::test_below_quorum_accepted_is_not_committed_and_blocks_pending_conflict": "pass",
+        "tests/integration/test_tv4_w4.py::test_t28_dashboard_below_quorum_then_commit": "pass"
+      },
+      "artifacts": [
+        "T28/certificate.png",
+        "T28/committed.png",
+        "T28/events.jsonl",
+        "T28/genesis.json",
+        "T28/offline.png",
+        "T28/plan.json",
+        "T28/proposed.png",
+        "T28/topology.json",
+        "T28/vite.txt"
+      ]
+    },
+    "T29": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_consensus_race_and_reproducibility.py::test_t29_ingress_barrier_race_conflicting_proposals_yields_single_lock_and_own_vote": "pass",
+        "tests/fault/test_consensus_race_and_reproducibility.py::test_t29_leader_propose_vs_ingress_barrier_race": "pass",
+        "tests/fault/test_consensus_race_and_reproducibility.py::test_t29_storage_adapter_barrier_race_without_rlock_prevents_double_sign": "pass",
+        "tests/integration/test_storage_sqlite.py::test_concurrent_persist_prepare_conflict_allows_single_winner_t29": "pass"
+      }
+    },
+    "T30": {
+      "result": "pass",
+      "tests": {
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_t30_wire_limits_future_height_early_buffer_cap_and_middleware_tx_counters": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_sync_request_budget_enforced_across_probe_fallback_and_fetch[asyncio]": "pass",
+        "tests/fault/test_tv3_w4_sync_and_faults.py::test_p2_sync_run_deadline_aborts_hung_probe_and_releases_sync_lock[asyncio]": "pass",
+        "tests/integration/test_network_transport.py::test_early_vote_buffer_guards_duplicates_equivocation_and_capacity_t15_t30": "pass",
+        "tests/integration/test_peer_http_and_storage.py::test_early_vote_buffer_future_height_context_and_payload_guards_t30": "pass",
+        "tests/simulation/test_consensus_simulation.py::test_t15_and_t30_early_vote_buffer_is_bounded_and_deduplicated": "pass"
+      }
+    }
+  }
+}
