@@ -99,15 +99,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             max_transfer=args.max_transfer,
         )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     except ValidationError as exc:
         print(json.dumps({"error": {"code": exc.code, "message": exc.detail}}), file=sys.stderr)
         return 2
     except OSError as exc:
         print(json.dumps({"error": {"code": "IO_ERROR", "message": str(exc)}}), file=sys.stderr)
         return 2
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(
         json.dumps(
             {

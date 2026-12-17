@@ -2,7 +2,7 @@
 
 - **Tác giả:** TV1 (`@CaoDucDao`)
 - **Review:** TV2 (`@germnguyen` — hash, validity, serialization); TV4 (`@DaoNgocDinh` — báo cáo & benchmark); TV3 (`@pvduc05` — persistence & recovery)
-- **Trạng thái:** Hoàn thiện bàn giao **TV1-W5 (`Closes #17`)**, đối chiếu trực tiếp mã nguồn đã hợp nhất trên `main` (`9fa5b2c`: PR `#30`, `#36`, `#37`, `#39` của TV1) cùng công cụ hỗ trợ workload/benchmark `src/core/workload.py`. Commit release cuối của toàn nhóm sẽ được chốt ở W6 (`#21`).
+- **Trạng thái:** Hoàn thiện bàn giao **TV1-W5 (`Closes #17`)**, đối chiếu mã nguồn W1–W4 đã hợp nhất trên `main` (`239c10e`: PR `#30`, `#36`, `#37`, `#39` của TV1 cùng `#34`, `#38`, `#40`, `#41`, `#46`) và bổ sung công cụ hỗ trợ workload/benchmark `src/core/workload.py` trên nhánh PR `#42`. Commit release cuối của toàn nhóm sẽ được chốt ở W6 (`#21`).
 
 ---
 
@@ -65,9 +65,9 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 3. Cài đặt thực tế và ví dụ tái hiện
 
-### 3.1. Bố cục mã nguồn `src/core` (đã hợp nhất trên `main`)
+### 3.1. Bố cục mã nguồn `src/core`
 
-| File | Vai trò chính | PR đã merge `main` |
+| File | Vai trò chính | Trạng thái / PR |
 |---|---|---|
 | `src/core/primitives.py` | Kiểu v1, `ValidationError(code)`, `api_error_code()` (gồm `UNAUTHORIZED_VALIDATOR`, `PENDING_CONFLICT`, `MEMPOOL_FULL`) | `#30`, `#36`, `#37` |
 | `src/core/canonical.py` | `parse_strict_json`, `canonical_bytes`, `sha256_hex`, `signing_bytes` | `#30` |
@@ -78,7 +78,7 @@ Khi thực thi một block gồm `k` giao dịch:
 | `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), giới hạn đọc HTTP 64 KiB, không lộ private key | `#36`, `#37` |
 | `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định theo kích thước `Block` thật (`build_block`), đối chiếu sau commit | `#37` |
 | `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, chuẩn hóa mọi sai lệch snapshot về `CORRUPTED_LEDGER` | `#39` |
-| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | `#42` (W5 `#17`) |
+| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | PR `#42` (nhánh W5 `#17`) |
 
 ### 3.2. Ví dụ tái hiện công khai (Fixture & Ví CLI)
 - **Đối chiếu test vector công khai (`docs/fixtures/wire-v1.json`):** Genesis mẫu có `chain_id = "minivoting-wire-test-1"`, `genesis_hash = 73f1c186...c24d376`, giao dịch Alice (số dư 100) chuyển 20 coin với `nonce = 1` tạo `tx_id = 3fe169de...af529f3`, sau thực thi Alice còn `balance = 80, nonce = 1`, người nhận có `balance = 20, nonce = 0`, `state_hash = c3539664...462042a5`, `block_hash = 4aa84739...69eed930`. Bộ unit test đối chiếu khớp từng byte canonical và chữ ký Ed25519 của cả 4 domain.
@@ -109,9 +109,9 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 4. Bằng chứng kiểm thử
 
-Toàn bộ các kịch bản dưới đây đã hợp nhất và chạy đạt trên `main` (từ commit `504155a` / `9fa5b2c`):
+Các kịch bản W1–W4 (`T01–T09`, `T14`, `T23`, `T26`) đã hợp nhất và đạt trên `main` (`239c10e`); phần `Workload W5` được kiểm chứng trên nhánh PR `#42`:
 
-| Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng trên `main` |
+| Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng |
 |---|---|---|
 | **T01** | Xáo thứ tự khóa đệ quy & khoảng trắng không đổi canonical bytes/hash | **Pass (PR `#30`):** `tests/unit/test_core_wire_fixture.py` |
 | **T02** | Sửa chữ ký, sửa `amount`/`tx_id` hoặc ký nhầm khóa bị chặn (`INVALID_SIGNATURE`) | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |

@@ -15,8 +15,13 @@ from typing import Any, Literal
 
 from src.core.execution import ChainContext, LedgerSnapshot, execute_block
 from src.core.keys import public_key_hex
-from src.core.models import address_from_public_key, compute_state_hash
-from src.core.primitives import ValidationError, check_positive_uint
+from src.core.models import (
+    address_from_public_key,
+    compute_state_hash,
+    validate_account_list,
+    validate_account_state,
+)
+from src.core.primitives import MAX_UINT, ValidationError, check_positive_uint
 from src.core.signing import build_signed_transaction
 
 OutcomeCategory = Literal["committed", "accepted", "invalid_input", "system_error"]
@@ -194,8 +199,9 @@ def generate_invalid_samples(
     )
     if not funded:
         raise ValidationError("INSUFFICIENT_FUNDS", "need at least one funded wallet in genesis")
+    balance_by_addr = {acc["address"]: acc["balance"] for acc in snapshot.accounts}
     sender = funded[0]
-    sender_balance = next(acc["balance"] for acc in snapshot.accounts if acc["address"] == sender)
+    sender_balance = balance_by_addr[sender]
     recipient = next(
         (addr for addr in sorted(by_address) if addr != sender),
         "b" * 64,
@@ -208,17 +214,38 @@ def generate_invalid_samples(
     bad_sig = dict(base)
     bad_sig["signature"] = ("0" if base["signature"][0] != "0" else "1") + base["signature"][1:]
 
+    # Flip the leading character so wrong_chain_id preserves length (<= 64) and ChainId syntax.
+    wrong_chain_id = ("b" if context.chain_id[0] == "a" else "a") + context.chain_id[1:]
     wrong_chain = build_signed_transaction(
-        priv, chain_id=f"{context.chain_id}-wrong", recipient=recipient, amount=1, nonce=1
+        priv, chain_id=wrong_chain_id, recipient=recipient, amount=1, nonce=1
     )
     bad_nonce = build_signed_transaction(
         priv, chain_id=context.chain_id, recipient=recipient, amount=1, nonce=99
     )
+
+    # Pick a wallet strictly below MAX_UINT so (balance + 1) triggers INSUFFICIENT_FUNDS,
+    # not INTEGER_OUT_OF_RANGE when one genesis wallet holds the entire 2^53 - 1 supply.
+    if sender_balance < MAX_UINT:
+        over_sender, over_recipient, over_amount = sender, recipient, sender_balance + 1
+    else:
+        alt_sender = next(
+            (addr for addr in sorted(by_address) if balance_by_addr.get(addr, 0) < MAX_UINT),
+            None,
+        )
+        if alt_sender is None:
+            raise ValidationError(
+                "CANNOT_BUILD_OVERSPEND_SAMPLE",
+                "no wallet with balance < 2^53-1 is available to sign an INSUFFICIENT_FUNDS sample",
+            )
+        over_sender = alt_sender
+        over_recipient = sender if alt_sender != sender else recipient
+        over_amount = balance_by_addr.get(alt_sender, 0) + 1
+
     overspend = build_signed_transaction(
-        priv,
+        by_address[over_sender],
         chain_id=context.chain_id,
-        recipient=recipient,
-        amount=sender_balance + 1,
+        recipient=over_recipient,
+        amount=over_amount,
         nonce=1,
     )
     zero_amount = dict(base, amount=0)
@@ -235,21 +262,18 @@ def generate_invalid_samples(
 def verify_accounts_match_expected(
     observed_accounts: Sequence[Mapping[str, Any]], bundle: WorkloadBundle
 ) -> bool:
-    """Check whether observed committed accounts match the workload's expected state.
+    """Strictly verify observed committed accounts match the workload's expected state.
 
+    Accepts accounts in any order, validates every entry against AccountState v1
+    (rejecting floats, booleans, numeric strings, duplicate addresses or extra
+    fields instead of coercing with int/str), and compares the canonical state_hash.
     Pass only the committed account set corresponding to `bundle.expected_accounts`
     (do not include unseen addresses queried via `GET /accounts/{addr}` that were
     never in genesis and never received funds, as those are absent from state_hash).
     """
-    normalized = sorted(
-        (
-            {
-                "address": str(acc["address"]),
-                "balance": int(acc["balance"]),
-                "nonce": int(acc["nonce"]),
-            }
-            for acc in observed_accounts
-        ),
-        key=lambda item: item["address"],
-    )
-    return compute_state_hash(normalized) == bundle.expected_state_hash
+    try:
+        validated = [validate_account_state(acc) for acc in observed_accounts]
+        ordered = validate_account_list(sorted(validated, key=lambda item: item["address"]))
+    except (ValidationError, TypeError):
+        return False
+    return compute_state_hash(ordered) == bundle.expected_state_hash

@@ -150,3 +150,87 @@ def test_generate_workload_cli_returns_clean_error_when_genesis_missing(
     assert code == 2
     err = json.loads(capsys.readouterr().err)
     assert err["error"]["code"] == "IO_ERROR"
+
+
+def test_generate_workload_cli_returns_io_error_when_output_is_existing_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "config").mkdir()
+    shutil.copy(ROOT / "config" / "nodes.json", tmp_path / "config" / "nodes.json")
+    generate_dev_genesis(tmp_path)
+
+    existing_dir = tmp_path / "out_dir"
+    existing_dir.mkdir()
+    cli = _load_cli_module()
+    code = cli.main(
+        [
+            "--genesis",
+            str(tmp_path / "config" / "genesis.json"),
+            "--wallets-dir",
+            str(tmp_path / "keys" / "wallets"),
+            "--output",
+            str(existing_dir),
+        ]
+    )
+    assert code == 2
+    err = json.loads(capsys.readouterr().err)
+    assert err["error"]["code"] == "IO_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("balance", 95.5),
+        ("nonce", True),
+        ("nonce", 1.5),
+        ("nonce", "1"),
+        ("balance", "95"),
+    ],
+)
+def test_verify_accounts_match_expected_rejects_bad_types_and_accepts_reordered(
+    chain, field: str, bad_value: object
+) -> None:
+    record = {"genesis": dict(chain.context.genesis), "genesis_hash": chain.context.genesis_hash}
+    wallets = {"alice": chain.alice.private_key, "bob": chain.bob.private_key}
+    bundle = generate_valid_workload(record, wallets, count=2, seed=42, max_transfer=5)
+
+    # Reversed order of valid AccountState entries must still match.
+    reversed_accounts = list(reversed([dict(acc) for acc in bundle.expected_accounts]))
+    assert verify_accounts_match_expected(reversed_accounts, bundle) is True
+
+    # Mutating balance or nonce to float/bool/numeric string must return False (no coercion).
+    corrupted = [dict(acc) for acc in bundle.expected_accounts]
+    corrupted[0][field] = bad_value
+    assert verify_accounts_match_expected(corrupted, bundle) is False
+
+
+def test_generate_invalid_samples_boundaries_long_chain_id_and_max_uint_wallet(chain) -> None:
+    from src.core.genesis import build_genesis
+    from src.core.primitives import MAX_UINT
+
+    # 1. 64-char chain_id + one wallet at MAX_UINT (2^53-1) and second wallet at balance 0.
+    long_chain_id = "a" * 64
+    record = build_genesis(
+        long_chain_id,
+        dict(chain.context.validators),
+        {chain.alice.address: MAX_UINT, chain.bob.address: 0},
+    )
+    ctx = ChainContext.from_genesis_record(record)
+    snap = LedgerSnapshot.genesis(ctx)
+    wallets = {"alice": chain.alice.private_key, "bob": chain.bob.private_key}
+    samples = generate_invalid_samples(record, wallets)
+
+    for sample in samples:
+        with pytest.raises(ValidationError) as exc:
+            execute_block(snap, [sample.transaction], ctx)
+        assert exc.value.code == sample.expected_error_code
+
+    # 2. Single wallet at MAX_UINT with no other wallet below MAX_UINT raises cleanly.
+    solo_record = build_genesis(
+        "minivoting-solo",
+        dict(chain.context.validators),
+        {chain.alice.address: MAX_UINT},
+    )
+    with pytest.raises(ValidationError) as exc:
+        generate_invalid_samples(solo_record, {"alice": chain.alice.private_key})
+    assert exc.value.code == "CANNOT_BUILD_OVERSPEND_SAMPLE"
