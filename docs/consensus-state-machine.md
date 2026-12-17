@@ -16,8 +16,8 @@ Trong mỗi validator node, **Consensus State Machine (CSM)** là thành phần 
 ### Bất biến thiết kế (Design Invariants)
 1. **Tính tất định (Determinism):** Với cùng một chuỗi sự kiện và dữ liệu đầu vào, CSM tại các node trung thực phải chuyển dịch qua các trạng thái tương đương.
 2. **Quy tắc Persist-Before-Send bắt buộc (Tiêu chí T22, T29):**
-   - Khóa bền vững (`consensus_locks`) và Phiếu bầu của chính mình (`consensus_votes`) phải được ghi nguyên tử vào SQLite **TRƯỚC KHI** broadcast thông điệp `PREPARE` ra mạng.
-   - Khi khởi động lại (Restart), CSM nạp lại cả khóa và phiếu bầu cũ để kiên quyết từ chối ký đề xuất khác.
+   - Khóa bền vững (`height_locks`), đề xuất (`pending_proposals`) và Phiếu bầu của chính mình (`own_votes`) phải được ghi nguyên tử vào SQLite **TRƯỚC KHI** broadcast thông điệp `PREPARE` ra mạng.
+   - Khi khởi động lại (Restart), CSM kiểm tra tính toàn vẹn của toàn bộ dữ liệu phục hồi; nếu hợp lệ thì nạp lại khóa/phiếu cũ, nếu phát hiện sai lệch thì dừng an toàn tại **`SAFETY_HALT`** (`503 NODE_HALTED`).
 3. **Phân định rõ ràng Chiều cao Khối:**
    - `committed_height`: Đỉnh chuỗi đã chốt trong cơ sở dữ liệu SQLite cục bộ.
    - `target_height = committed_height + 1`: Chiều cao khối đang xử lý đồng thuận.
@@ -40,8 +40,9 @@ Tại một vòng đồng thuận cho `target_height`, CSM của một Validator
 | `S5` | `COMMITTING` | Đã lưu Own COMMIT vào SQLite và phát `COMMIT`; bật `COMMIT_TIMEOUT`; đang gom phiếu `COMMIT` |
 | `S6` | `DECIDED` (COMMITTED) | Đã thu thập đủ $\ge 3$ phiếu `COMMIT` hợp lệ $\Rightarrow$ Tạo `CommitCertificate`. Thực hiện commit nguyên tử vào SQLite, cập nhật `committed_height = target_height`, xóa lock cũ, tăng `target_height` |
 | `E1` | `LEADER_UNAVAILABLE` | Hết `PROPOSAL_TIMEOUT` mà không nhận được đề xuất hợp lệ. Node gửi yêu cầu kéo proposal từ Leader/Peers và tiếp tục chờ |
-| `E2` | `STALLED` | Hết số lần Fast Retry ($K=5$) ở pha PREPARE hoặc COMMIT mà chưa đủ Quorum. Dừng phát retry dồn dập, chuyển sang cơ chế **Slow Probe** (phát lại chậm 10s) và lắng nghe thụ động |
+| `E2` | `STALLED` | Hết số lần Fast Retry ($K=5$) ở pha PREPARE hoặc COMMIT mà chưa đủ Quorum. Dừng phát retry dồn dập, chuyển sang cơ chế **Slow Probe** (phát lại chậm 10s ± 2s) và lắng nghe thụ động |
 | `R0` | `SYNCING` | Phát hiện `peer_committed_height > local_committed_height`. Tạm dừng consensus để đồng bộ khối và certificate thiếu từ peer |
+| `H0` | `SAFETY_HALT` | Dữ liệu phục hồi lúc khởi động bị hỏng/không nhất quán hoặc phát hiện 2 `FinalizedBlock` hợp lệ xung đột ở cùng height đã chốt. Node dừng ký hoàn toàn và trả `503 NODE_HALTED` |
 
 ---
 
@@ -70,18 +71,19 @@ Tại một vòng đồng thuận cho `target_height`, CSM của một Validator
 
 | Trạng thái hiện tại | Sự kiện kích hoạt | Điều kiện kiểm tra (Guard) | Hành động thực thi (Action) | Trạng thái tiếp theo |
 |---|---|---|---|---|
-| `INITIALIZING` | `EVT_INIT_DONE` | Database mở thành công, Genesis hợp lệ | Đọc `committed_height`; đặt `target_height = committed_height + 1`; đọc `locked_block_hash` từ SQLite nếu có | `WAIT_PROPOSAL` |
+| `INITIALIZING` | `EVT_INIT_DONE` | Database mở thành công, Genesis & dữ liệu phục hồi hợp lệ | Đọc `committed_height`; đặt `target_height = committed_height + 1`; nạp lại `locked_block_hash` và phiếu đã ký nếu có | `WAIT_PROPOSAL` (hoặc `PREPARING`/`COMMITTING` nếu phục hồi dở dang) |
+| `INITIALIZING` | Khởi động / kiểm tra phục hồi | Phát hiện dữ liệu phục hồi hỏng hoặc xung đột lock/vote | Dừng ký và không phát mạng; giữ bằng chứng để kiểm tra | `SAFETY_HALT` |
 | `WAIT_PROPOSAL` | `EVT_RCV_PROPOSE` | Sender là `node1`, `block.height == target_height`, `block.prev_hash == tip_hash`, chưa bị khóa giá trị khác | Hủy `PROPOSAL_TIMEOUT`; Đưa khối vào hàng đợi thẩm định | `VALIDATING_PROPOSAL` |
 | `WAIT_PROPOSAL` | `EVT_RCV_PREPARE` hoặc `EVT_RCV_COMMIT` | `vote.height == target_height` nhưng chưa có Proposal | Lưu vào `early_votes_buffer` (tối đa 50); Gửi request `GET /consensus/proposal?height=target_height` tới Leader/Peers (Tiêu chí T15) | `WAIT_PROPOSAL` |
 | `WAIT_PROPOSAL` | `EVT_TIMEOUT_PROPOSAL` | Chưa nhận được proposal nào | Gửi request đòi proposal từ Leader; ghi log cảnh báo `LEADER_UNAVAILABLE`; Reset timer | `LEADER_UNAVAILABLE` |
 | `LEADER_UNAVAILABLE`| `EVT_RCV_PROPOSE` | Nhận được proposal hợp lệ từ Leader | Hủy timer; Bắt đầu thẩm định khối | `VALIDATING_PROPOSAL` |
-| `VALIDATING_PROPOSAL`| `EVT_VALIDATION_OK` | Khối hợp lệ, không xung đột Lock | **Persist-Before-Send bắt buộc (T22, T29):**<br>1. Lưu nguyên tử vào SQLite: `consensus_locks` (khóa `block_hash`) và `consensus_votes` (phiếu PREPARE)<br>2. Cập nhật `locked_block_hash = block_hash`<br>3. Khởi tạo `PrepareVoteSet` và `CommitVoteSet` cho `block_hash`<br>4. Broadcast `PREPARE`<br>5. Đưa own vote vào `PrepareVoteSet`<br>6. Xả `early_votes_buffer` cho pha PREPARE<br>7. Bật `PREPARE_TIMEOUT` | `PREPARING` |
+| `VALIDATING_PROPOSAL`| `EVT_VALIDATION_OK` | Khối hợp lệ, không xung đột Lock | **Persist-Before-Send bắt buộc (T22, T29):**<br>1. Lưu nguyên tử vào SQLite: `pending_proposals`, `height_locks` (khóa `block_hash`) và `own_votes` (phiếu PREPARE)<br>2. Cập nhật `locked_block_hash = block_hash`<br>3. Khởi tạo `PrepareVoteSet` và `CommitVoteSet` cho `block_hash`<br>4. Xác nhận event và bật `PREPARE_TIMEOUT`<br>5. Broadcast `PREPARE`<br>6. Xả `early_votes_buffer` cho pha PREPARE | `PREPARING` |
 | `VALIDATING_PROPOSAL`| `EVT_VALIDATION_FAIL` | Phát hiện lỗi nghiệp vụ / chữ ký giả | Ghi log vi phạm `REJECT`; Quay lại chờ đề xuất khác hoặc timeout | `WAIT_PROPOSAL` |
 | `PREPARING` | `EVT_RCV_PREPARE` | Khớp toàn bộ Context (T14), chữ ký hợp lệ, sender hợp lệ | Gọi `add_vote(vote)`: Kiểm tra Equivocation độc lập thứ tự (T17), tích lũy Quorum | `PREPARING` |
 | `PREPARING` | `EVT_PREPARE_QUORUM` | `PrepareVoteSet.has_quorum() == True` | 1. Gom 3 chữ ký tạo `PreparedCertificate`<br>2. Hủy `PREPARE_TIMEOUT`<br>3. Xả `early_votes_buffer` cho pha COMMIT | `PREPARED` |
 | `PREPARING` | `EVT_TIMEOUT_PREPARE` | Chưa đủ 3 phiếu, `retry_count < 5` | Tăng `retry_count += 1`; Đọc vote cũ từ SQLite và broadcast lại | `PREPARING` |
 | `PREPARING` | `EVT_TIMEOUT_PREPARE` | Chưa đủ 3 phiếu, `retry_count >= 5` | Dừng fast retry; Bật `STALLED_PROBE_TIMER` (10s); Chuyển sang cơ chế Slow Probe | `STALLED` |
-| `PREPARED` | Tự động kích hoạt | Sở hữu `PreparedCertificate` hợp lệ | **Quy trình ký và phát COMMIT chuẩn:**<br>1. Ký vote `COMMIT`<br>2. **Persist-Before-Send:** Lưu vote `COMMIT` vào SQLite<br>3. Broadcast `COMMIT`<br>4. Thêm vote của mình vào `CommitVoteSet`<br>5. Bật `COMMIT_TIMEOUT` | `COMMITTING` |
+| `PREPARED` | Tự động kích hoạt | Sở hữu `PreparedCertificate` hợp lệ | **Quy trình ký và phát COMMIT chuẩn:**<br>1. Ký vote `COMMIT`<br>2. **Persist-Before-Send:** Lưu `PreparedCertificate` (`certificates`) và vote `COMMIT` (`own_votes`) vào SQLite<br>3. Broadcast `COMMIT`<br>4. Thêm vote của mình vào `CommitVoteSet`<br>5. Bật `COMMIT_TIMEOUT` | `COMMITTING` |
 | `COMMITTING` | `EVT_RCV_COMMIT` | Khớp toàn bộ Context (T14), chữ ký hợp lệ | Gọi `add_vote(vote)`: Kiểm tra Equivocation, tích lũy Quorum | `COMMITTING` |
 | `COMMITTING` | `EVT_COMMIT_QUORUM` | `CommitVoteSet.has_quorum() == True` | 1. Gom 3 chữ ký tạo `CommitCertificate`<br>2. Hủy `COMMIT_TIMEOUT` | `DECIDED` |
 | `COMMITTING` | `EVT_TIMEOUT_COMMIT` | Chưa đủ 3 phiếu, `retry_count < 5` | Tăng `retry_count += 1`; Đọc vote cũ từ SQLite và broadcast lại | `COMMITTING` |
@@ -93,6 +95,7 @@ Tại một vòng đồng thuận cho `target_height`, CSM của một Validator
 | `DECIDED` | Hoàn tất commit | Transaction SQLite thành công | 1. Ghi Block + Certificate vào SQLite<br>2. Cập nhật State accounts<br>3. Dọn Mempool<br>4. Xóa Lock của `target_height`<br>5. Cập nhật `committed_height = target_height`<br>6. Đặt `target_height = committed_height + 1`<br>7. Reset VoteSets và buffer | `WAIT_PROPOSAL` |
 | *Bất kỳ trạng thái*| `EVT_PEER_AHEAD` | `peer_committed_height > local_committed_height` | Lưu trạng thái hiện tại, chuyển sang chế độ kéo dữ liệu khối và certificate thiếu | `SYNCING` |
 | `SYNCING` | Hoàn tất đồng bộ | Đã tải và verify đủ chuỗi đến đỉnh mới | Cập nhật `committed_height = tip_height`; `target_height = committed_height + 1`; Trở lại chờ proposal | `WAIT_PROPOSAL` |
+| *Bất kỳ trạng thái* | `EVT_RCV_FINALIZED_BLOCK` / commit DB | Hai `FinalizedBlock` hợp lệ xung đột ở cùng height đã chốt (`CONFLICTING_FINALIZED`) | Dừng ký hoàn toàn, trả `503 NODE_HALTED` | `SAFETY_HALT` |
 
 ---
 
@@ -141,6 +144,11 @@ stateDiagram-v2
     COMMITTING --> SYNCING: peer_committed > local_committed
     STALLED --> SYNCING: peer_committed > local_committed
     SYNCING --> WAIT_PROPOSAL: Hoàn tất kéo khối & verify
+
+    INITIALIZING --> SAFETY_HALT: Dữ liệu phục hồi hỏng/xung đột
+    INITIALIZING --> PREPARING: Phục hồi own PREPARE hợp lệ
+    INITIALIZING --> COMMITTING: Phục hồi own COMMIT hợp lệ
+    DECIDED --> SAFETY_HALT: CONFLICTING_FINALIZED
 ```
 
 ---
@@ -268,6 +276,7 @@ class ConsensusState(str, Enum):
     LEADER_UNAVAILABLE = "LEADER_UNAVAILABLE"
     STALLED = "STALLED"
     SYNCING = "SYNCING"
+    SAFETY_HALT = "SAFETY_HALT"
 
 class ConsensusEngine:
     def __init__(self, node_id: str, private_key: str, storage_repo, network_client, config):

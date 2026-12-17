@@ -1,0 +1,41 @@
+{
+  "run_id": "w5-consensus-analysis",
+  "generated_at_utc": "2026-12-17T08:08:56.418951+00:00",
+  "base_commit_sha": "9fa5b2c78f08b506e6f5bc85107959f35dd4ae37",
+  "python_version": "3.13.2",
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu_count": 12,
+  "theoretical_baseline_4nodes": {
+    "propose_broadcasts": 1,
+    "propose_http_sent": 3,
+    "propose_http_delivered": 3,
+    "prepare_broadcasts": 4,
+    "prepare_http_sent": 12,
+    "prepare_http_delivered": 12,
+    "commit_broadcasts": 4,
+    "commit_http_sent": 12,
+    "commit_http_delivered": 12,
+    "finalized_broadcasts": 4,
+    "finalized_http_sent": 12,
+    "finalized_http_delivered": 12
+  },
+  "theoretical_3nodes_online": {
+    "propose_broadcasts": 1,
+    "propose_http_sent": 3,
+    "propose_http_delivered": 2,
+    "prepare_broadcasts": 3,
+    "prepare_http_sent": 9,
+    "prepare_http_delivered": 6,
+    "commit_broadcasts": 3,
+    "commit_http_sent": 9,
+    "commit_http_delivered": 6,
+    "finalized_broadcasts": 3,
+    "finalized_http_sent": 9,
+    "finalized_http_delivered": 6
+  },
+  "limitations": [
+    "Single-machine in-process ASGI + SQLite WAL benchmark; does not measure physical LAN NIC latency.",
+    "Fixed leader node1 in core MVP; L6/S7 confirm safe stall without auto view change.",
+    "L1-L7 use fast test timeouts to demonstrate retry/stall transitions deterministically."
+  ]
+}

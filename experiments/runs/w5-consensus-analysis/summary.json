@@ -1,0 +1,742 @@
+{
+  "metadata": {
+    "run_id": "w5-consensus-analysis",
+    "generated_at_utc": "2026-12-17T08:08:56.418951+00:00",
+    "base_commit_sha": "9fa5b2c78f08b506e6f5bc85107959f35dd4ae37",
+    "python_version": "3.13.2",
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 12,
+    "theoretical_baseline_4nodes": {
+      "propose_broadcasts": 1,
+      "propose_http_sent": 3,
+      "propose_http_delivered": 3,
+      "prepare_broadcasts": 4,
+      "prepare_http_sent": 12,
+      "prepare_http_delivered": 12,
+      "commit_broadcasts": 4,
+      "commit_http_sent": 12,
+      "commit_http_delivered": 12,
+      "finalized_broadcasts": 4,
+      "finalized_http_sent": 12,
+      "finalized_http_delivered": 12
+    },
+    "theoretical_3nodes_online": {
+      "propose_broadcasts": 1,
+      "propose_http_sent": 3,
+      "propose_http_delivered": 2,
+      "prepare_broadcasts": 3,
+      "prepare_http_sent": 9,
+      "prepare_http_delivered": 6,
+      "commit_broadcasts": 3,
+      "commit_http_sent": 9,
+      "commit_http_delivered": 6,
+      "finalized_broadcasts": 3,
+      "finalized_http_sent": 9,
+      "finalized_http_delivered": 6
+    },
+    "limitations": [
+      "Single-machine in-process ASGI + SQLite WAL benchmark; does not measure physical LAN NIC latency.",
+      "Fixed leader node1 in core MVP; L6/S7 confirm safe stall without auto view change.",
+      "L1-L7 use fast test timeouts to demonstrate retry/stall transitions deterministically."
+    ]
+  },
+  "all_reconciled": true,
+  "zero_fork_violations": true,
+  "simulation_scenarios": [
+    {
+      "scenario": "S1_normal_1block",
+      "layer": "simulation",
+      "seed": 4101,
+      "mode": "normal",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 58.014,
+      "all_nodes_commit_latency_ms": 67.517,
+      "sim_window_s": 0.096,
+      "delivered_count": {
+        "PROPOSE": 5,
+        "PREPARE": 12,
+        "COMMIT": 12,
+        "FINALIZED": 12,
+        "REQ_PROPOSAL": 2,
+        "TIMER": 0
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 1,
+        "PREPARE": 4,
+        "COMMIT": 4,
+        "FINALIZED": 4,
+        "REQ_PROPOSAL": 2
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 6,
+        "PREPARE": 12,
+        "COMMIT": 12,
+        "FINALIZED": 12
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      }
+    },
+    {
+      "scenario": "S2_normal_5blocks",
+      "layer": "simulation",
+      "seed": 4102,
+      "mode": "normal",
+      "committed_heights": {
+        "node1": 5,
+        "node2": 5,
+        "node3": 5,
+        "node4": 5
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 50.586,
+      "all_nodes_commit_latency_ms": 391.309,
+      "sim_window_s": 0.419,
+      "delivered_count": {
+        "PROPOSE": 22,
+        "PREPARE": 60,
+        "COMMIT": 60,
+        "FINALIZED": 60,
+        "REQ_PROPOSAL": 7,
+        "TIMER": 0
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 5,
+        "PREPARE": 20,
+        "COMMIT": 20,
+        "FINALIZED": 20,
+        "REQ_PROPOSAL": 7
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 27,
+        "PREPARE": 60,
+        "COMMIT": 60,
+        "FINALIZED": 60
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      }
+    },
+    {
+      "scenario": "S3_delay_100_300ms",
+      "layer": "simulation",
+      "seed": 4103,
+      "mode": "normal",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 537.36,
+      "all_nodes_commit_latency_ms": 597.365,
+      "sim_window_s": 0.86,
+      "delivered_count": {
+        "PROPOSE": 6,
+        "PREPARE": 12,
+        "COMMIT": 12,
+        "FINALIZED": 12,
+        "REQ_PROPOSAL": 3,
+        "TIMER": 0
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 1,
+        "PREPARE": 4,
+        "COMMIT": 4,
+        "FINALIZED": 4,
+        "REQ_PROPOSAL": 3
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 7,
+        "PREPARE": 12,
+        "COMMIT": 12,
+        "FINALIZED": 12
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      }
+    },
+    {
+      "scenario": "S4_follower_offline",
+      "layer": "simulation",
+      "seed": 4104,
+      "mode": "follower_offline",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 0
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 65.782,
+      "all_nodes_commit_latency_ms": 78.719,
+      "sim_window_s": 0.103,
+      "delivered_count": {
+        "PROPOSE": 4,
+        "PREPARE": 6,
+        "COMMIT": 6,
+        "FINALIZED": 6,
+        "REQ_PROPOSAL": 2,
+        "TIMER": 0
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 1,
+        "PREPARE": 3,
+        "COMMIT": 3,
+        "FINALIZED": 3,
+        "REQ_PROPOSAL": 2
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 5,
+        "PREPARE": 6,
+        "COMMIT": 6,
+        "FINALIZED": 6
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      }
+    },
+    {
+      "scenario": "S5_partition_2_2_heal",
+      "layer": "simulation",
+      "seed": 4105,
+      "mode": "partition_2_2_heal",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 40293.244,
+      "all_nodes_commit_latency_ms": 40307.089,
+      "sim_window_s": 48.0,
+      "delivered_count": {
+        "PROPOSE": 3,
+        "PREPARE": 39,
+        "COMMIT": 45,
+        "FINALIZED": 12,
+        "REQ_PROPOSAL": 4,
+        "TIMER": 56
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 25,
+        "COMMIT": 11
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 1,
+        "PREPARE": 29,
+        "COMMIT": 15,
+        "FINALIZED": 4,
+        "REQ_PROPOSAL": 4
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 4,
+        "PREPARE": 39,
+        "COMMIT": 45,
+        "FINALIZED": 12
+      },
+      "final_states": {
+        "node1": "LEADER_UNAVAILABLE",
+        "node2": "LEADER_UNAVAILABLE",
+        "node3": "LEADER_UNAVAILABLE",
+        "node4": "LEADER_UNAVAILABLE"
+      }
+    },
+    {
+      "scenario": "S6_follower_equivocation",
+      "layer": "simulation",
+      "seed": 4106,
+      "mode": "follower_equivocation",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": 55.995,
+      "all_nodes_commit_latency_ms": 62.668,
+      "sim_window_s": 0.088,
+      "delivered_count": {
+        "PROPOSE": 6,
+        "PREPARE": 15,
+        "COMMIT": 12,
+        "FINALIZED": 12,
+        "REQ_PROPOSAL": 3,
+        "TIMER": 0
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 1,
+        "PREPARE": 4,
+        "COMMIT": 4,
+        "FINALIZED": 4,
+        "REQ_PROPOSAL": 3
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 7,
+        "PREPARE": 15,
+        "COMMIT": 12,
+        "FINALIZED": 12
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      }
+    },
+    {
+      "scenario": "S7_leader_offline_stall",
+      "layer": "simulation",
+      "seed": 4107,
+      "mode": "leader_offline",
+      "committed_heights": {
+        "node1": 0,
+        "node2": 0,
+        "node3": 0,
+        "node4": 0
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": null,
+      "all_nodes_commit_latency_ms": null,
+      "sim_window_s": 12.0,
+      "delivered_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0,
+        "FINALIZED": 0,
+        "REQ_PROPOSAL": 0,
+        "TIMER": 6
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0,
+        "FINALIZED": 0,
+        "REQ_PROPOSAL": 6
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 0,
+        "PREPARE": 0,
+        "COMMIT": 0,
+        "FINALIZED": 0
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "LEADER_UNAVAILABLE",
+        "node3": "LEADER_UNAVAILABLE",
+        "node4": "LEADER_UNAVAILABLE"
+      }
+    },
+    {
+      "scenario": "S8_leader_equivocation_split",
+      "layer": "simulation",
+      "seed": 4108,
+      "mode": "leader_equivocation",
+      "committed_heights": {
+        "node1": 0,
+        "node2": 0,
+        "node3": 0,
+        "node4": 0
+      },
+      "tip_hashes_equal": true,
+      "fork_violations": 0,
+      "first_commit_latency_ms": null,
+      "all_nodes_commit_latency_ms": null,
+      "sim_window_s": 15.0,
+      "delivered_count": {
+        "PROPOSE": 4,
+        "PREPARE": 72,
+        "COMMIT": 0,
+        "FINALIZED": 0,
+        "REQ_PROPOSAL": 0,
+        "TIMER": 28
+      },
+      "retry_sent_count": {
+        "PROPOSE": 0,
+        "PREPARE": 20,
+        "COMMIT": 0
+      },
+      "raw_log_out_counts": {
+        "PROPOSE": 0,
+        "PREPARE": 24,
+        "COMMIT": 0,
+        "FINALIZED": 0,
+        "REQ_PROPOSAL": 0
+      },
+      "raw_log_in_counts": {
+        "PROPOSE": 4,
+        "PREPARE": 72,
+        "COMMIT": 0,
+        "FINALIZED": 0
+      },
+      "final_states": {
+        "node1": "STALLED",
+        "node2": "STALLED",
+        "node3": "STALLED",
+        "node4": "STALLED"
+      }
+    }
+  ],
+  "live_scenarios": [
+    {
+      "scenario": "L1_normal_1tx",
+      "layer": "live_sqlite_httpx",
+      "seed": 5101,
+      "mode": "normal",
+      "tx_count": 1,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "5a852ebcab53aae087e8c92fc78270b7d90616c8651cc773a45eac37af9a643c",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 333.093,
+      "consensus_latency_ms": 232.566,
+      "total_peer_sent": 39,
+      "total_peer_received": 39,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 35409,
+      "req_proposal_engine_out": 0,
+      "req_proposal_dispatched": 0,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 2.0,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L2_normal_batch10",
+      "layer": "live_sqlite_httpx",
+      "seed": 5102,
+      "mode": "normal",
+      "tx_count": 10,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "b635b11e67eadd3ef0ec812d066c21e92771099dd6e1448498123acbdd5ec70d",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 296.717,
+      "consensus_latency_ms": 166.226,
+      "total_peer_sent": 39,
+      "total_peer_received": 39,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 108378,
+      "req_proposal_engine_out": 0,
+      "req_proposal_dispatched": 0,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 2.0,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L3_delay_100ms",
+      "layer": "live_sqlite_httpx",
+      "seed": 5103,
+      "mode": "delay",
+      "tx_count": 1,
+      "delay_range_ms": [
+        80.0,
+        120.0
+      ],
+      "genesis_hash": "bbef0e24070129fbaa6be23aaf5a559ab0bce15a552f66cc7997bfa87f1c2026",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 607.406,
+      "consensus_latency_ms": 423.254,
+      "total_peer_sent": 39,
+      "total_peer_received": 39,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 35490,
+      "req_proposal_engine_out": 2,
+      "req_proposal_dispatched": 2,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 2.0,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L4_follower_offline",
+      "layer": "live_sqlite_httpx",
+      "seed": 5104,
+      "mode": "follower_offline",
+      "tx_count": 1,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "3e4134c1e0041f790d0aa7f1e54a61c8e592b8580fc6f2d57b355d8085f27345",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 0
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "INITIALIZING"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 205.56,
+      "consensus_latency_ms": 127.605,
+      "total_peer_sent": 30,
+      "total_peer_received": 20,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 27939,
+      "req_proposal_engine_out": 0,
+      "req_proposal_dispatched": 0,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 2.0,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L5_follower_equivocation",
+      "layer": "live_sqlite_httpx",
+      "seed": 5105,
+      "mode": "follower_equivocation",
+      "tx_count": 1,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "f49ccd14330eb64074eae151adb6a173cafe3a7e04358c0e8bcfde3ab06736a3",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 323.375,
+      "consensus_latency_ms": 169.156,
+      "total_peer_sent": 39,
+      "total_peer_received": 42,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 36300,
+      "req_proposal_engine_out": 3,
+      "req_proposal_dispatched": 2,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 2.0,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L6_leader_offline_stall",
+      "layer": "live_sqlite_httpx",
+      "seed": 5106,
+      "mode": "leader_offline",
+      "tx_count": 1,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "829795a4992e1b52840655e1a180eb172d9debdb7d777168cf94a66b75e44709",
+      "committed_heights": {
+        "node1": 0,
+        "node2": 0,
+        "node3": 0,
+        "node4": 0
+      },
+      "final_states": {
+        "node1": "INITIALIZING",
+        "node2": "LEADER_UNAVAILABLE",
+        "node3": "LEADER_UNAVAILABLE",
+        "node4": "LEADER_UNAVAILABLE"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 452.034,
+      "consensus_latency_ms": null,
+      "total_peer_sent": 0,
+      "total_peer_received": 0,
+      "total_peer_retry_sent": 0,
+      "total_peer_sent_bytes": 0,
+      "req_proposal_engine_out": 6,
+      "req_proposal_dispatched": 6,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 0.18,
+        "prepare_timeout_s": 1.0,
+        "commit_timeout_s": 1.0,
+        "stalled_probe_interval_s": 2.0,
+        "max_fast_retries": 2
+      }
+    },
+    {
+      "scenario": "L7_partition_2_2_heal",
+      "layer": "live_sqlite_httpx",
+      "seed": 5107,
+      "mode": "partition_2_2_heal",
+      "tx_count": 1,
+      "delay_range_ms": [
+        0.0,
+        0.0
+      ],
+      "genesis_hash": "f44fbde2edc569b1959ad9fc01289d060e09e0663ad48e30c64efe493d8cce7c",
+      "committed_heights": {
+        "node1": 1,
+        "node2": 1,
+        "node3": 1,
+        "node4": 1
+      },
+      "final_states": {
+        "node1": "WAIT_PROPOSAL",
+        "node2": "WAIT_PROPOSAL",
+        "node3": "WAIT_PROPOSAL",
+        "node4": "WAIT_PROPOSAL"
+      },
+      "fork_violations": 0,
+      "state_divergence": 0,
+      "wall_elapsed_ms": 1440.724,
+      "consensus_latency_ms": 1360.635,
+      "total_peer_sent": 93,
+      "total_peer_received": 79,
+      "total_peer_retry_sent": 54,
+      "total_peer_sent_bytes": 54453,
+      "req_proposal_engine_out": 8,
+      "req_proposal_dispatched": 7,
+      "reconciled": true,
+      "mismatch_count": 0,
+      "runtime": {
+        "proposal_timeout_s": 0.18,
+        "prepare_timeout_s": 0.12,
+        "commit_timeout_s": 0.12,
+        "stalled_probe_interval_s": 0.25,
+        "max_fast_retries": 2
+      }
+    }
+  ]
+}
