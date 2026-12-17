@@ -38,7 +38,7 @@ Dữ liệu thô lưu tại [experiments/runs/w5-main/](../../experiments/runs/w
 - **Consensus latency**: $t_{\text{certificate}} - t_{\text{proposal}}$ (mốc `PROPOSE` ghi trước khi tiêm trễ ở `ObserverTransport` của `node1`), lấy đúng 1 mẫu cho mỗi block đã chốt.
 - **Phân vị (`p50`, `p95`, `p99`)**: Phương pháp nearest-rank (`ordered[ceil(N * p / 100) - 1]`), đơn vị `ms`. Khi tổng hợp 3 lượt, báo **trung vị (median)** kèm khoảng **min–max**; nếu có lượt lỗi (`errors > 0`), script từ chối tính trung vị lạc quan.
 - **Recovery / catch-up time**: Từ thời điểm nối lại mạng / khởi động lại node lỗi đến khi cả 4 node đạt `recovery_target` (height đã chốt của `node1` trước khi nối lại, hoặc `warmup + 1` với `split22`).
-- **Kiểm toán hậu kiểm (`audit`)**: Sau khi dừng cả 4 tiến trình, mở trực tiếp 4 file SQLite để xác minh genesis, kiểm chứng toàn bộ chữ ký `CommitCertificate` (≥ 3 validator khác nhau), replay toàn bộ chuỗi từ genesis để đối chiếu `state_hash` và số dư/nonce từng tài khoản, đếm `fork_pairs` và `state_divergence`.
+- **Kiểm toán hậu kiểm (`audit`)**: Sau khi dừng cả 4 tiến trình, `experiments/w5/measure.py:audit()` mở trực tiếp 4 file SQLite để xác minh genesis, kiểm chứng toàn bộ chữ ký `CommitCertificate` (≥ 3 validator khác nhau), replay toàn bộ chuỗi từ genesis để đối chiếu `state_hash` và số dư/nonce từng tài khoản, đếm `fork_pairs` và `state_divergence`. Ở bước tổng hợp độc lập sau đó, `scripts/w5_report.py` hậu kiểm toàn bộ tính nhất quán của các tệp CSV thô (seed/genesis, cửa sổ đo, quorum ≥ 3, bộ đếm peer/fault và chuỗi đã kiểm toán).
 
 ## 3. Kết quả thực nghiệm (27/27 lượt)
 
@@ -54,11 +54,11 @@ Toàn bộ dữ liệu trong bảng dưới đây được tính tự động t�
 | `delay100` | E2 (+100 ms) | 3 (0) | 360 / 360 | 0 | 1.000 | **8.25** (7.83–8.83) | 1961 (1614–2338) | 4280 (2443–8511) | 8029 (2784–10002) | 2248 (1587–2827) | — | 0 / 0 |
 | `delay300` | E2 (+300 ms) | 3 (0) | 283 / 360 | 77 | 0.758 | **5.08** (4.25–5.08) | 3250 (3152–3251) | 11704 (10398–11869) | 15174 (15018–15191) | 2425 (2363–2430) | — | 0 / 0 |
 | `offline` | E3 (`node4` tắt) | 3 (0) | 360 / 360 | 0 | 1.000 | **9.25** (8.92–9.25) | 1170 (703–1510) | 3145 (2553–3166) | 3675 (2945–3895) | 1604 (971–1807) | **2283** (1387–2565) | 0 / 0 |
-| `split22` | E4 (chia 2–2) | 3 (0) | 0 / 360 | 360 | 0.000 | **0.00** (0.00–0.00) | — | — | — | — | **970** (758–1196) | 0 / 0 |
+| `split22` | E4 (chia 2–2) | 3 (0) | 0 / 360 | 360 | 0.000 | **0.00** (0.00–0.00) | — | — | — | — | **970\*** (758–1196) | 0 / 0 |
 | `split31` | E4 (chia 3–1) | 3 (0) | 360 / 360 | 0 | 1.000 | **9.42** (9.25–9.58) | 719 (676–1310) | 2168 (1212–5295) | 2470 (1317–6937) | 969 (408–1653) | **4212** (3662–4644) | 0 / 0 |
 | `duplicate` | E5 (nhân đôi phiếu) | 3 (0) | 360 / 360 | 0 | 1.000 | **7.75** (7.58–9.08) | 1025 (903–1676) | 2917 (2636–3194) | 3258 (2840–3511) | 2093 (1832–2221) | — | 0 / 0 |
 
-*Ghi chú:* Mọi cấu hình đều ghi nhận `rejected = 0`, `system_errors = 0`, `fork_pairs = 0`, `state_divergence = 0`, và sau giai đoạn settle cuối lượt `final_committed = 360/360` với cả 4 sổ cái hội tụ (`converged = True`).
+*Ghi chú:* Mọi cấu hình đều ghi nhận `rejected = 0`, `system_errors = 0`, `fork_pairs = 0`, `state_divergence = 0`, và sau giai đoạn settle cuối lượt `final_committed = 360/360` với cả 4 sổ cái hội tụ (`converged = True`). Với `split22`, mốc `970* ms` là thời gian thoát `STALLED` sau khi nối lại mạng để chốt block đầu tiên (`warmup + 1`), không phải thời gian xả toàn bộ hàng đợi `120 tx` (theo `timeline.csv`, tổng thời gian sau heal để 4 node chốt đủ 15 block / 120 tx là khoảng `6.0–8.5 s`).
 
 ### 3.2 Chi phí thông điệp theo phase (tổng 3 lượt từ [messages.csv](../../experiments/runs/w5-main/messages.csv))
 
@@ -73,6 +73,8 @@ Toàn bộ dữ liệu trong bảng dưới đây được tính tự động t�
 | `split22` | 99 (90–99) | 0.04 MB | 9 | 279 / 261 | 0 / 0 | 0 |
 | `split31` | 1023 (633–1200) | 1.51 MB | 285 | 861 / 6 | 855 / 0 | 855 |
 | `duplicate` | 1170 (855–1305) | 1.76 MB | 222 | 1110 / 0 | 1110 / 0 | 888 |
+
+*Ghi chú:* Đơn vị cột tổng bytes dùng hệ thập phân (`1 MB = 10^6 bytes`, ví dụ `1,216,593 B → 1.22 MB`, `36,720 B → 0.04 MB`). Bộ đếm `messages.csv` được chụp tại mốc `measured` (`scripts/w5_benchmark.py`, **trước khi** nối lại mạng / khởi động lại `node4` và bước settle cuối lượt): vì vậy dòng `split22` phản ánh đúng lưu lượng trong cửa sổ chia cắt `17 s` (`COMMIT = 0`, chưa gồm các gói sau khi nối mạng để đạt `final_committed = 360/360`); tương tự, `offline` và `split31` chưa tính lưu lượng đồng bộ block bù sau khi nối lại, còn ở `b1` số `PROPOSE` (291) nhỉnh hơn `COMMIT`/`FINALIZED` do có block đang dở vòng đồng thuận tại mốc `measured`.
 
 ### 3.3 Biểu đồ tái lập từ CSV thô
 
@@ -101,6 +103,7 @@ Toàn bộ dữ liệu trong bảng dưới đây được tính tự động t�
 
 5. **Thông điệp lặp (`E5: duplicate`)**:
    - Khi `node4` nhân đôi 100% thông điệp `PREPARE` và `COMMIT` gửi ra (số bản tin `PREPARE`/`COMMIT` tăng từ 924–927 lên 1110), bộ đếm định danh duy nhất theo sender loại bỏ phiếu trùng, giữ 0 fork, 0 divergence và `commit_ratio = 1.0`; thông lượng giảm nhẹ từ 9.17 xuống **7.75 TPS** do chi phí xử lý HTTP và xác minh bổ sung.
+   - *Phạm vi E5:* `scripts/w5_benchmark.py` đo tác động hiệu năng cho nhánh **nhân đôi phiếu hợp lệ (`duplicate`)** qua `FaultInjector`; hai nhánh còn lại của E5 trong [kế hoạch mục 16.2](../ke-hoach.md) là **sai chữ ký (`T13`)** và **double-sign của follower/leader (`T16`, `T17`)** đã có bằng chứng kiểm thử lỗi riêng tại `tests/fault/test_consensus_equivocation_and_split_vote.py` và [chương đồng thuận của TV2](consensus.md).
 
 ## 5. Giới hạn kết luận và phạm vi tuyên bố
 
