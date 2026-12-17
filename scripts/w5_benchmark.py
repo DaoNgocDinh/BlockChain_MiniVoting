@@ -86,7 +86,7 @@ async def drive(call, args, run, tables, cluster, record, keys, txs):
     context = ConsensusChainContext.from_genesis_record(record)
     case = run["case"]
     rows = tables["transactions"]
-    async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=6, trust_env=False) as client:
         call("start", setup)
         for i in range(args.warmup):
             warm = [txs[i]]
@@ -168,7 +168,7 @@ async def drive(call, args, run, tables, cluster, record, keys, txs):
             run["recovery_ms"] = round((monotonic_ns() - healed) / 1e6, 3)
         # Let already admitted work settle outside the measurement. Never add
         # these commits to the measured counts, even if they complete quickly.
-        deadline = monotonic_ns() + 10 * NS
+        deadline = monotonic_ns() + 60 * NS
         expected = args.warmup + sum(bool(row.get("admission")) for row in rows)
         while (
             ready["node1"]["metrics"]["transactions"]["committed"] < expected
