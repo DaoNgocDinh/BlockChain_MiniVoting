@@ -213,7 +213,7 @@ class BlockSyncManager:
 
     def _halt_engine_locked(self, reason: str) -> None:
         """Set SAFETY_HALT on consensus engine and notify runtime (holds consensus.lock)."""
-        self.consensus.engine.state = ConsensusState.SAFETY_HALT
+        self.consensus.engine.enter_safety_halt(reason)
         if self._on_safety_halt is not None:
             try:
                 self._on_safety_halt(reason)
@@ -611,8 +611,7 @@ class BlockSyncManager:
                             )
 
                         if not entered_syncing:
-                            prior_state = engine.state
-                            engine.state = ConsensusState.SYNCING
+                            prior_state = engine.enter_syncing(reason="BLOCK_SYNC")
                             entered_syncing = True
 
                         try:
@@ -702,7 +701,11 @@ class BlockSyncManager:
                             last_err_code = exc.code
                             last_err_msg = exc.message
                             if synced_blocks == 0 and prior_state is not None:
-                                engine.state = prior_state
+                                engine.exit_syncing(
+                                    prior_state,
+                                    reason="SYNC_STEP_REJECTED",
+                                    rearm_timer=True,
+                                )
                                 entered_syncing = False
                             continue
 
@@ -715,7 +718,7 @@ class BlockSyncManager:
                                 self.verified_target_height,
                             )
                             if local_height < goal_height:
-                                engine.state = ConsensusState.SYNCING
+                                engine.enter_syncing(reason="BLOCK_SYNC")
                             logger.info(
                                 "Synced committed block node=%s peer=%s height=%d block_hash=%s",
                                 self.node_id,
@@ -733,7 +736,7 @@ class BlockSyncManager:
                                 self.verified_target_height,
                             )
                             if local_height < goal_height:
-                                engine.state = ConsensusState.SYNCING
+                                engine.enter_syncing(reason="BLOCK_SYNC")
                             committed_step = True
                             break
 
@@ -758,7 +761,11 @@ class BlockSyncManager:
                                 exc,
                             )
                         except StorageBusyError as exc:
-                            engine.state = ConsensusState.WAIT_PROPOSAL
+                            engine.exit_syncing(
+                                ConsensusState.WAIT_PROPOSAL,
+                                reason=exc.code,
+                                rearm_timer=True,
+                            )
                             last_err_code = exc.code
                             last_err_msg = exc.message
                             logger.warning(
@@ -784,7 +791,11 @@ class BlockSyncManager:
                                 # Never leave engine stuck in SYNCING on transient STORAGE_BUSY;
                                 # fall back to WAIT_PROPOSAL so sync monitor and peer ingress
                                 # remain recoverable on the next cycle.
-                                engine.state = ConsensusState.WAIT_PROPOSAL
+                                engine.exit_syncing(
+                                    ConsensusState.WAIT_PROPOSAL,
+                                    reason=exc.code,
+                                    rearm_timer=True,
+                                )
                                 last_err_code = exc.code
                                 last_err_msg = exc.message
                                 logger.warning(
@@ -795,7 +806,11 @@ class BlockSyncManager:
                                     exc.message,
                                 )
                     elif prior_state is not None:
-                        engine.state = prior_state
+                        engine.exit_syncing(
+                            prior_state,
+                            reason=last_err_code or "SYNC_ABORTED",
+                            rearm_timer=True,
+                        )
 
         if halted_in_finally:
             with self.consensus.lock:

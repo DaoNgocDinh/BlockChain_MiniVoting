@@ -330,3 +330,146 @@ def test_consensus_trace_callback_exception_does_not_interrupt_consensus(
     assert counts["out_commit"] == 1
     assert counts["out_finalized"] == 1
     assert any("Consensus trace callback failed" in rec.getMessage() for rec in caplog.records)
+
+
+def test_on_vote_in_safety_halt_emits_rejected_trace_and_halt_guards_sync() -> None:
+    from src.consensus.errors import ConsensusError
+    from src.consensus.verification import make_signed_vote
+
+    cluster = SimulationCluster(seed=506)
+    traces: list[ConsensusTraceEvent] = []
+    eng2 = cluster.engines["node2"]
+    eng2.set_trace_callback(traces.append)
+    cluster.start_all()
+
+    eng2.enter_safety_halt("CORRUPTED_LEDGER")
+    assert eng2.state == ConsensusState.SAFETY_HALT
+    # Entering or exiting syncing must never override SAFETY_HALT.
+    assert eng2.enter_syncing(reason="BLOCK_SYNC") == ConsensusState.SAFETY_HALT
+    assert eng2.state == ConsensusState.SAFETY_HALT
+    eng2.exit_syncing(ConsensusState.WAIT_PROPOSAL, rearm_timer=True)
+    assert eng2.state == ConsensusState.SAFETY_HALT
+
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+    )
+    vote = make_signed_vote(
+        context=cluster.context,
+        height=1,
+        phase="PREPARE",
+        block_hash=block["block_hash"],
+        sender_id="node3",
+        private_key_hex=cluster.private_keys["node3"],
+    )
+    with pytest.raises(ConsensusError) as exc_info:
+        eng2.on_vote(vote, expected_phase="PREPARE", peer_id="node3")
+    assert exc_info.value.code == "NODE_HALTED"
+
+    assert any(
+        ev.kind == "STATE"
+        and ev.direction == "INTERNAL"
+        and ev.state == "SAFETY_HALT"
+        and ev.reason == "CORRUPTED_LEDGER"
+        for ev in traces
+    )
+    assert any(
+        ev.kind == "PREPARE"
+        and ev.direction == "IN"
+        and ev.peer_id == "node3"
+        and ev.sender_id == "node3"
+        and ev.outcome == "rejected"
+        and ev.reason == "NODE_HALTED"
+        for ev in traces
+    )
+
+
+def test_sync_transitions_trace_and_rearm_aborted_round_timer() -> None:
+    from src.consensus.verification import make_signed_proposal
+
+    cluster = SimulationCluster(seed=507)
+    traces: list[ConsensusTraceEvent] = []
+    eng2 = cluster.engines["node2"]
+    eng2.set_trace_callback(traces.append)
+    cluster.start_all()
+
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+    )
+    prop = make_signed_proposal(
+        context=cluster.context,
+        block=block,
+        private_key_hex=cluster.private_keys["node1"],
+    )
+    eng2.on_proposal(prop, peer_id="node1")
+    assert eng2.state == ConsensusState.PREPARING
+
+    prior = eng2.enter_syncing(reason="BLOCK_SYNC")
+    assert prior == ConsensusState.PREPARING
+    assert eng2.state == ConsensusState.SYNCING
+
+    # Simulate round timer firing and getting discarded while SYNCING.
+    cluster._queue.clear()
+    eng2.exit_syncing(prior, reason="STORAGE_BUSY", rearm_timer=True)
+
+    assert eng2.state == ConsensusState.PREPARING
+    assert any(
+        ev.kind == "TIMER"
+        and ev.dst == "node2"
+        and ev.payload.kind == "PREPARE"
+        and ev.payload.height == 1
+        for ev in cluster._queue
+    )
+    assert [ev.state for ev in traces if ev.kind == "STATE"][-2:] == ["SYNCING", "PREPARING"]
+
+
+def test_start_preserves_safety_halt_once_halted() -> None:
+    from src.consensus.errors import ConsensusError
+
+    cluster = SimulationCluster(seed=508)
+    eng2 = cluster.engines["node2"]
+    cluster.start_all()
+
+    eng2.enter_safety_halt("CONFLICTING_FINALIZED")
+    with pytest.raises(ConsensusError) as exc_info:
+        eng2.start()
+    assert exc_info.value.code == "NODE_HALTED"
+    assert eng2.state == ConsensusState.SAFETY_HALT
+
+
+def test_rearm_active_timer_invalidates_stale_proposal_tokens() -> None:
+    cluster = SimulationCluster(seed=509)
+    eng2 = cluster.engines["node2"]
+    cluster.start_all()
+
+    initial_timers = [
+        ev.payload for ev in cluster._queue if ev.kind == "TIMER" and ev.dst == "node2"
+    ]
+    assert len(initial_timers) == 1
+    stale_token = initial_timers[0]
+
+    prior = eng2.enter_syncing(reason="BLOCK_SYNC")
+    eng2.exit_syncing(prior, reason="STORAGE_BUSY", rearm_timer=True)
+
+    rearmed_timers = [
+        ev.payload
+        for ev in cluster._queue
+        if ev.kind == "TIMER" and ev.dst == "node2" and ev.payload != stale_token
+    ]
+    assert len(rearmed_timers) == 1
+    fresh_token = rearmed_timers[0]
+
+    # Firing the pre-sync stale token must be ignored cleanly.
+    eng2.on_timer(stale_token)
+    assert eng2.state == ConsensusState.WAIT_PROPOSAL
+    assert eng2.get_message_counts()["out_req_proposal"] == 0
+
+    # Firing the re-armed token drives the round timeout normally.
+    eng2.on_timer(fresh_token)
+    assert eng2.state == ConsensusState.LEADER_UNAVAILABLE
+    assert eng2.get_message_counts()["out_req_proposal"] == 1

@@ -168,6 +168,7 @@ class TimerToken:
     kind: TimerKind
     phase: Phase | None = None
     attempt: int = 0
+    generation: int = 0
 
 
 @dataclass(frozen=True)

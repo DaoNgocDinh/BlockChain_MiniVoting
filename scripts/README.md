@@ -15,6 +15,7 @@ Thư mục này chứa các script PowerShell và Python phục vụ khởi tạ
 | `scripts/node-process-lib.ps1` | PowerShell | Thư viện xác minh quyền sở hữu tiến trình và chuẩn hóa thời gian UTC dùng chung cho `start`/`stop`/`status` | Hỗ trợ tiêm process double trong kiểm thử tự động |
 | `scripts/collect-env-metadata.py` | Python | Thu thập metadata môi trường, commit Git, gói thư viện, topology `config/nodes.json`, `genesis_hash` và cấu hình fault injection dạng JSON (`--run-id`, `--seed`, `--output`) | Không đọc/xuất private key và không lộ đường dẫn máy cục bộ |
 | `scripts/wallet.py` | Python | Ví CLI ký và gửi giao dịch Ed25519 thật tới bất kỳ node nào (`keygen`, `address`, `sign`, `send`) | Không in private key ra stdout |
+| `scripts/w6_consensus_demo.py` | Python | Demo tự động TV2-W6 bằng chữ ký Ed25519 & SQLite WAL thật (2 phiếu chờ → 3 phiếu chốt, 100× duplicate, forged/equivocation, leader offline/split-vote) | Chạy trên thư mục tạm, chỉ xuất dữ liệu công khai (`"public_only": true`) |
 | `scripts/setup-github.ps1` | PowerShell | Thiết lập labels, milestones và protection rules trên GitHub | Dùng cho nhóm trưởng khi khởi tạo repo |
 
 ## Hướng dẫn chạy 4 node đồng thuận thật (W3)
