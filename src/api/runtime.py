@@ -510,7 +510,7 @@ class NodeRuntime:
         if storage_corrupted:
             self._storage_corrupted = True
         with self.consensus.lock:
-            self.consensus.engine.state = ConsensusState.SAFETY_HALT
+            self.consensus.engine.enter_safety_halt(reason)
         logger.error("Validator entered SAFETY_HALT node=%s reason=%s", self.node_id, reason)
         return reason
 

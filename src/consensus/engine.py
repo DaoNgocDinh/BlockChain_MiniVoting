@@ -178,8 +178,7 @@ class ConsensusEngine:
         except ConsensusError as exc:
             if exc.code == "STORAGE_BUSY":
                 raise
-            self.state = ConsensusState.SAFETY_HALT
-            self._emit_state_transition(ConsensusState.SAFETY_HALT, reason=exc.code)
+            self.enter_safety_halt(exc.code)
             raise ConsensusError(
                 "NODE_HALTED",
                 f"corrupted recovery state: {exc.message}",
@@ -627,16 +626,13 @@ class ConsensusEngine:
         peer_id: str | None = None,
     ) -> IngressResult:
         """Process an incoming PREPARE or COMMIT vote."""
-        if self.state == ConsensusState.SAFETY_HALT:
-            raise ConsensusError("NODE_HALTED", "node is halted")
-
         claimed_sender = (
             vote.get("sender_id")
             if isinstance(vote, Mapping) and vote.get("sender_id") in self.context.validators
             else None
         )
-        raw_phase = (
-            vote.get("phase")
+        raw_phase: VotePhase = (
+            vote.get("phase")  # type: ignore[assignment]
             if isinstance(vote, Mapping) and vote.get("phase") in ("PREPARE", "COMMIT")
             else (expected_phase or "PREPARE")
         )
@@ -645,6 +641,18 @@ class ConsensusEngine:
             if isinstance(vote, Mapping) and isinstance(vote.get("block_hash"), str)
             else None
         )
+        if self.state == ConsensusState.SAFETY_HALT:
+            self._emit_trace(
+                kind=raw_phase,
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                sender_id=claimed_sender,
+                block_hash=raw_hash if raw_hash and len(raw_hash) == 64 else None,
+                outcome="rejected",
+                reason="NODE_HALTED",
+            )
+            raise ConsensusError("NODE_HALTED", "node is halted")
 
         try:
             checked = verify_vote(vote, self.context, expected_phase=expected_phase)
@@ -1010,12 +1018,10 @@ class ConsensusEngine:
                     outcome="duplicate",
                 )
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
-            self.state = ConsensusState.SAFETY_HALT
-            self._emit_state_transition(
-                ConsensusState.SAFETY_HALT,
+            self.enter_safety_halt(
+                "CONFLICTING_FINALIZED",
                 height=height,
                 block_hash=block_hash,
-                reason="CONFLICTING_FINALIZED",
             )
             self._emit_trace(
                 kind="FINALIZED",
@@ -1138,12 +1144,10 @@ class ConsensusEngine:
                 commit_certificate=commit_cert,
             )
         if apply_status == "CONFLICTING_FINALIZED":
-            self.state = ConsensusState.SAFETY_HALT
-            self._emit_state_transition(
-                ConsensusState.SAFETY_HALT,
+            self.enter_safety_halt(
+                "CONFLICTING_FINALIZED",
                 height=height,
                 block_hash=block_hash,
-                reason="CONFLICTING_FINALIZED",
             )
             raise ConsensusError(
                 "NODE_HALTED", f"conflicting finalized block at height {height}", status_code=503
@@ -1298,6 +1302,80 @@ class ConsensusEngine:
     def get_message_counts(self) -> dict[str, int]:
         """Return cumulative engine-level message counts across heights for reconciliation."""
         return dict(self._message_counts)
+
+    def enter_safety_halt(
+        self,
+        reason: str = "SAFETY_HALT",
+        *,
+        height: int | None = None,
+        block_hash: str | None = None,
+    ) -> None:
+        """Transition into SAFETY_HALT once and emit a structured STATE trace event."""
+        if self.state == ConsensusState.SAFETY_HALT:
+            return
+        self.state = ConsensusState.SAFETY_HALT
+        self._emit_state_transition(
+            ConsensusState.SAFETY_HALT,
+            height=height,
+            block_hash=block_hash,
+            reason=reason,
+        )
+
+    def enter_syncing(self, *, reason: str | None = None) -> ConsensusState:
+        """Enter SYNCING unless already halted; return the prior ConsensusState."""
+        prior = self.state
+        if prior == ConsensusState.SAFETY_HALT:
+            return ConsensusState.SAFETY_HALT
+        if prior != ConsensusState.SYNCING:
+            self.state = ConsensusState.SYNCING
+            self._emit_state_transition(
+                ConsensusState.SYNCING,
+                height=self.target_height,
+                block_hash=self.locked_block_hash,
+                reason=reason,
+            )
+        return prior
+
+    def rearm_active_timer(self) -> bool:
+        """Schedule the liveness timer corresponding to the active ConsensusState."""
+        if self.state in (ConsensusState.WAIT_PROPOSAL, ConsensusState.LEADER_UNAVAILABLE):
+            self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
+            return True
+        if self.state == ConsensusState.PREPARING:
+            self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
+            return True
+        if self.state == ConsensusState.COMMITTING:
+            self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
+            return True
+        if self.state == ConsensusState.STALLED:
+            self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
+            return True
+        return False
+
+    def exit_syncing(
+        self,
+        target_state: ConsensusState,
+        *,
+        reason: str | None = None,
+        rearm_timer: bool = False,
+    ) -> None:
+        """Exit SYNCING to target_state without ever overriding SAFETY_HALT."""
+        if self.state == ConsensusState.SAFETY_HALT:
+            return
+        if target_state == ConsensusState.SAFETY_HALT:
+            self.enter_safety_halt(reason or "SAFETY_HALT")
+            return
+        changed = self.state != target_state
+        self.state = target_state
+        if changed:
+            self._emit_state_transition(
+                target_state,
+                height=self.target_height,
+                block_hash=self.locked_block_hash,
+                reason=reason,
+            )
+        if rearm_timer:
+            self.rearm_active_timer()
 
     def get_proposal_equivocations(self) -> dict[int, ProposalEquivocationEvidence]:
         return dict(self.proposal_equivocations)
