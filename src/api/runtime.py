@@ -735,9 +735,17 @@ class NodeRuntime:
                         "CORRUPTED_LEDGER",
                         "stored own COMMIT vote conflicts with height_locks",
                     )
+        except StorageBusyError:
+            raise
+        except ConsensusError as exc:
+            if exc.code == "STORAGE_BUSY":
+                raise
+            return self._enter_safety_halt(
+                f"CORRUPTED_LEDGER: {exc.message}",
+                storage_corrupted=True,
+            )
         except (
             CoreValidationError,
-            ConsensusError,
             StorageError,
             ValueError,
             KeyError,

@@ -31,6 +31,7 @@ from src.consensus.types import ClockPort, ConsensusState
 from src.consensus.verification import verify_certificate, verify_proposal
 from src.network.config import ClusterConfig
 from src.network.transport import HttpPeerTransport
+from src.storage.errors import StorageBusyError
 from src.storage.repository import NodeStorage
 
 if TYPE_CHECKING:
@@ -296,6 +297,8 @@ class BlockSyncManager:
         prior_state: ConsensusState | None = None
         last_err_code: str | None = None
         last_err_msg: str | None = None
+        halted_in_finally = False
+        finally_halt_message: str | None = None
         deadline = self.clock.monotonic_s() + self.run_deadline_s
 
         try:
@@ -306,7 +309,17 @@ class BlockSyncManager:
                 and not self._closed
             ):
                 # Refresh committed height from storage in case normal consensus advanced it.
-                local_height = self.storage.load_snapshot().committed_height
+                try:
+                    local_height = self.storage.load_snapshot().committed_height
+                except StorageBusyError as exc:
+                    last_err_code = exc.code
+                    last_err_msg = exc.message
+                    logger.warning(
+                        "Storage busy refreshing snapshot during sync node=%s err=%s",
+                        self.node_id,
+                        exc.message,
+                    )
+                    break
                 goal_height = max(goal_height, self._peek_pending_hint())
                 if local_height >= goal_height:
                     break
@@ -474,14 +487,64 @@ class BlockSyncManager:
             with self.consensus.lock:
                 engine = self.consensus.engine
                 if engine.state == ConsensusState.SAFETY_HALT:
-                    pass
+                    halted_in_finally = True
                 elif entered_syncing and engine.state == ConsensusState.SYNCING:
                     if synced_blocks > 0:
-                        engine.start()
+                        try:
+                            engine.start()
+                        except ConsensusError as exc:
+                            if (
+                                exc.code == "NODE_HALTED"
+                                or engine.state == ConsensusState.SAFETY_HALT
+                            ):
+                                halted_in_finally = True
+                                finally_halt_message = exc.message
+                                logger.error(
+                                    "Safety halt triggered exiting SYNCING node=%s err=%s",
+                                    self.node_id,
+                                    exc,
+                                )
+                            else:
+                                # Never leave engine stuck in SYNCING on transient STORAGE_BUSY;
+                                # fall back to WAIT_PROPOSAL so sync monitor and peer ingress
+                                # remain recoverable on the next cycle.
+                                engine.state = ConsensusState.WAIT_PROPOSAL
+                                last_err_code = exc.code
+                                last_err_msg = exc.message
+                                logger.warning(
+                                    "Transient error exiting SYNCING; returning to WAIT_PROPOSAL "
+                                    "node=%s code=%s err=%s",
+                                    self.node_id,
+                                    exc.code,
+                                    exc.message,
+                                )
                     elif prior_state is not None:
                         engine.state = prior_state
 
-        final_height = self.storage.load_snapshot().committed_height
+        if halted_in_finally:
+            with self.consensus.lock:
+                halted_height = self.consensus.engine.committed_height
+            return SyncResult(
+                status="HALTED",
+                start_height=start_height,
+                committed_height=halted_height,
+                synced_blocks=synced_blocks,
+                target_hint_height=goal_height,
+                rejected_peers=tuple(sorted(rejected_peers)),
+                requests_made=requests_made,
+                error_code="NODE_HALTED",
+                error_message=(
+                    finally_halt_message or "Node entered SAFETY_HALT while finalizing sync."
+                ),
+            )
+
+        try:
+            final_height = self.storage.load_snapshot().committed_height
+        except StorageBusyError as exc:
+            with self.consensus.lock:
+                final_height = self.consensus.engine.committed_height
+            last_err_code = last_err_code or exc.code
+            last_err_msg = last_err_msg or exc.message
         if synced_blocks > 0:
             return SyncResult(
                 status="SYNCED",

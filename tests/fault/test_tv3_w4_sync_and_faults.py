@@ -45,6 +45,7 @@ from src.api.runtime import NodeRuntime
 from src.api.schemas import FinalizedBlock, NodeId, Proposal, Transaction, Vote
 from src.consensus import (
     ConsensusChainContext,
+    ConsensusError,
     ConsensusState,
     make_signed_proposal,
     make_signed_vote,
@@ -64,7 +65,7 @@ from src.network.faults import (
     load_fault_injector_from_env,
 )
 from src.network.transport import HttpPeerTransport
-from src.storage import NodeStorage
+from src.storage import NodeStorage, StorageBusyError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NODE_IDS: tuple[NodeId, ...] = ("node1", "node2", "node3", "node4")
@@ -1631,3 +1632,178 @@ def test_t30_wire_limits_future_height_early_buffer_cap_and_middleware_tx_counte
         assert r_full.status_code == 429
         assert r_full.json()["detail"]["code"] == "EARLY_BUFFER_FULL"
         assert r_full.headers.get("retry-after") == "2"
+
+
+# =============================================================================
+# 8. P2 Regression Tests — Transient STORAGE_BUSY vs SAFETY_HALT Recovery
+# =============================================================================
+
+
+@pytest.mark.anyio
+async def test_p2_startup_integrity_reraises_storage_busy_without_halting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Transient SQLITE_BUSY during startup integrity check must NOT trigger SAFETY_HALT."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p2-busy")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    runtime = NodeRuntime.create(
+        node_id="node1",
+        private_key_hex=env_cfg["validator_priv"]["node1"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+
+    real_load_bundle = runtime.storage.load_integrity_bundle
+
+    def _busy_load_bundle() -> Any:
+        raise StorageBusyError("simulated transient SQLITE_BUSY during startup")
+
+    monkeypatch.setattr(runtime.storage, "load_integrity_bundle", _busy_load_bundle)
+
+    # verify_startup_integrity() and start() must re-raise StorageBusyError without halting.
+    with pytest.raises(StorageBusyError):
+        runtime.verify_startup_integrity()
+    assert runtime.consensus.engine.state != ConsensusState.SAFETY_HALT
+    assert runtime.halt_reason is None
+    runtime.ensure_ledger_readable()
+
+    with pytest.raises(StorageBusyError):
+        runtime.start(asyncio.get_running_loop())
+    assert runtime.consensus.engine.state != ConsensusState.SAFETY_HALT
+    assert runtime.halt_reason is None
+
+    # Once SQLite lock contention clears, startup succeeds normally.
+    monkeypatch.setattr(runtime.storage, "load_integrity_bundle", real_load_bundle)
+    runtime.start(asyncio.get_running_loop())
+    try:
+        assert runtime.is_consensus_ready() is True
+        assert runtime.get_status().consensus_state == "WAIT_PROPOSAL"
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_p2_sync_finally_recovers_from_storage_busy_and_reports_node_halted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BlockSyncManager finally block handles STORAGE_BUSY (no stuck SYNCING) and NODE_HALTED."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p2-sync-exit")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    core_ctx = ChainContext.from_genesis_record(env_cfg["genesis_record"])
+    consensus_ctx = ConsensusChainContext.from_genesis_record(env_cfg["genesis_record"])
+    alice_priv, _ = env_cfg["wallets"]["alice"]
+    _, bob_addr = env_cfg["wallets"]["bob"]
+
+    tx1 = build_signed_transaction(
+        alice_priv, chain_id=env_cfg["chain_id"], recipient=bob_addr, amount=15, nonce=1
+    )
+    b1 = build_block(
+        LedgerSnapshot.genesis(core_ctx),
+        [tx1],
+        core_ctx,
+        timestamp_ms=1_763_784_000_000,
+    )
+    fin1 = _make_signed_finalized_block(
+        block=b1,
+        validator_priv=env_cfg["validator_priv"],
+        signers=("node1", "node2", "node3"),
+        consensus_ctx=consensus_ctx,
+    )
+
+    # Peer advertises height 2 and serves block 1, but height 2 returns 404 so sync exits
+    # mid-run while engine.state == ConsensusState.SYNCING and synced_blocks == 1.
+    def _partial_peer_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port != env_cfg["ports"]["node2"]:
+            raise httpx.ConnectError("peer offline", request=request)
+        if request.url.path == "/consensus/status":
+            return httpx.Response(
+                200,
+                json={
+                    "node_id": "node2",
+                    "height": 1,
+                    "committed_height": 2,
+                    "target_height": 3,
+                    "consensus_state": "DECIDED",
+                    "phase": "COMMIT",
+                    "proposal_hash": b1["block_hash"],
+                    "prepare_count": 0,
+                    "commit_count": 3,
+                    "is_locked": False,
+                    "observed_at_ms": 1_763_784_000_000,
+                },
+            )
+        if request.url.path == "/blocks/1":
+            return httpx.Response(200, json=fin1)
+        return httpx.Response(404, json={"detail": {"code": "BLOCK_NOT_FOUND", "message": "none"}})
+
+    # Case 1: engine.start() raises STORAGE_BUSY in finally -> must exit SYNCING to WAIT_PROPOSAL.
+    rt_busy = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        http_transport=HttpPeerTransport(
+            "node4",
+            cluster_cfg,
+            transport=httpx.MockTransport(_partial_peer_handler),
+        ),
+    )
+    rt_busy.start(asyncio.get_running_loop())
+    try:
+
+        def _start_busy() -> None:
+            raise ConsensusError("STORAGE_BUSY", "simulated db busy in finally", status_code=503)
+
+        monkeypatch.setattr(rt_busy.consensus.engine, "start", _start_busy)
+        res_busy = await rt_busy.sync_from_peers(hint_height=2)
+        assert res_busy.status == "SYNCED"
+        assert res_busy.committed_height == 1
+        assert res_busy.synced_blocks == 1
+        assert res_busy.error_code == "STORAGE_BUSY"
+        assert rt_busy.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert rt_busy.is_consensus_ready() is True
+    finally:
+        await rt_busy.aclose()
+
+    # Case 2: engine.start() raises NODE_HALTED in finally -> must return SyncResult(HALTED).
+    db_path_halted = tmp_path / "data" / "node4_halted" / "ledger.sqlite"
+    storage_halted = NodeStorage(db_path_halted, chain_id=env_cfg["chain_id"])
+    rt_halted = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        storage=storage_halted,
+        http_transport=HttpPeerTransport(
+            "node4",
+            cluster_cfg,
+            transport=httpx.MockTransport(_partial_peer_handler),
+        ),
+    )
+    rt_halted.start(asyncio.get_running_loop())
+    try:
+
+        def _start_halted() -> None:
+            rt_halted.consensus.engine.state = ConsensusState.SAFETY_HALT
+            raise ConsensusError("NODE_HALTED", "simulated recovery corruption", status_code=503)
+
+        monkeypatch.setattr(rt_halted.consensus.engine, "start", _start_halted)
+        res_halted = await rt_halted.sync_from_peers(hint_height=2)
+        assert res_halted.status == "HALTED"
+        assert res_halted.committed_height == 1
+        assert res_halted.synced_blocks == 1
+        assert res_halted.error_code == "NODE_HALTED"
+        assert rt_halted.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_halted.is_consensus_ready() is False
+    finally:
+        await rt_halted.aclose()
