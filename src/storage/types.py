@@ -81,3 +81,42 @@ class EquivocationRecord:
     vote_a: Vote
     vote_b: Vote
     detected_at_ms: int
+
+
+@dataclass(frozen=True)
+class StoredBlockRow:
+    """Raw persisted row from the blocks table for startup integrity verification."""
+
+    height: int
+    block_hash: str
+    prev_hash: str
+    state_hash: str
+    transaction_count: int
+    proposal_json: str | None
+    block_json: str
+    certificate_json: str | None
+    timestamp_ms: int | None = None
+    proposer_id: str | None = None
+    tx_list_hash: str | None = None
+
+
+@dataclass(frozen=True)
+class StoredCommittedTxRow:
+    """Raw persisted row from committed_transactions including tx_json for startup checks."""
+
+    tx_id: str
+    height: int
+    block_hash: str
+    tx_index: int
+    tx_json: str
+
+
+@dataclass(frozen=True)
+class LedgerIntegrityBundle:
+    """Consistent read snapshot of ledger state, blocks, and tx index for replay (T26)."""
+
+    snapshot: LedgerSnapshot
+    genesis_row: StoredBlockRow | None
+    block_rows: tuple[StoredBlockRow, ...]
+    committed_tx_records: tuple[TxIndexRecord, ...]
+    committed_tx_rows: tuple[StoredCommittedTxRow, ...] = ()

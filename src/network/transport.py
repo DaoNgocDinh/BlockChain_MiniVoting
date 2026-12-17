@@ -29,6 +29,7 @@ from src.api.schemas import (
     MAX_TX_OR_VOTE_BODY_BYTES,
     FinalizedBlock,
     NodeId,
+    NodeStatus,
     PeerCounters,
     PeerDirectionCounters,
     PeerReceipt,
@@ -39,6 +40,7 @@ from src.api.schemas import (
     Vote,
 )
 from src.network.config import ClusterConfig
+from src.network.faults import FaultInjector
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,7 @@ class HttpPeerTransport:
         transport: httpx.AsyncBaseTransport | None = None,
         client: httpx.AsyncClient | None = None,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        fault_injector: FaultInjector | None = None,
     ) -> None:
         if node_id not in cluster_config.nodes:
             raise ValueError(f"Unknown local node_id '{node_id}'")
@@ -137,6 +140,7 @@ class HttpPeerTransport:
         self.cluster_config = cluster_config
         self.timeout_s: float = cluster_config.runtime.peer_request_timeout_s
         self._sleep_fn = sleep_fn
+        self.fault_injector = fault_injector
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             transport=transport,
@@ -216,6 +220,67 @@ class HttpPeerTransport:
             counter.retry_sent += 1
         counter.sent_bytes += len(payload_bytes)
 
+        duplicate_delivery = False
+        if self.fault_injector is not None:
+            decision = self.fault_injector.evaluate(self.node_id, peer_id, kind)
+            if decision.blocked:
+                logger.info(
+                    "Fault injector blocked peer message node=%s peer=%s action=%s "
+                    "height=%s reason=%s",
+                    self.node_id,
+                    peer_id,
+                    kind,
+                    height,
+                    decision.reason,
+                )
+                return PeerTransportResult(
+                    node_id=self.node_id,
+                    peer_id=peer_id,
+                    action=kind,
+                    ok=False,
+                    retryable=True,
+                    error_code=decision.reason,
+                    error_message=(
+                        f"Fault injector blocked {kind} from {self.node_id} to {peer_id} "
+                        f"at height {height} ({decision.reason})."
+                    ),
+                    height=height,
+                    sent_bytes=len(payload_bytes),
+                )
+            if decision.delay_s > 0.0:
+                await self._sleep_fn(decision.delay_s)
+            duplicate_delivery = decision.duplicate
+
+        primary = await self._execute_peer_post(
+            url=url,
+            peer_id=peer_id,
+            kind=kind,
+            payload_bytes=payload_bytes,
+            height=height,
+        )
+
+        if duplicate_delivery:
+            counter.sent += 1
+            counter.sent_bytes += len(payload_bytes)
+            await self._execute_peer_post(
+                url=url,
+                peer_id=peer_id,
+                kind=kind,
+                payload_bytes=payload_bytes,
+                height=height,
+            )
+
+        return primary
+
+    async def _execute_peer_post(
+        self,
+        *,
+        url: str,
+        peer_id: NodeId,
+        kind: MessageKind,
+        payload_bytes: bytes,
+        height: int,
+    ) -> PeerTransportResult:
         try:
             async with self._client.stream(
                 "POST",
@@ -475,6 +540,26 @@ class HttpPeerTransport:
         max_bytes: int,
     ) -> bytes | None:
         url = f"{self._peer_base_url(peer_id)}{route}"
+        if self.fault_injector is not None:
+            decision = self.fault_injector.evaluate(
+                self.node_id,
+                peer_id,
+                action,
+                allow_duplicate=False,
+            )
+            if decision.blocked:
+                logger.info(
+                    "Fault injector blocked peer fetch node=%s peer=%s action=%s "
+                    "height=%d reason=%s",
+                    self.node_id,
+                    peer_id,
+                    action,
+                    height,
+                    decision.reason,
+                )
+                return None
+            if decision.delay_s > 0.0:
+                await self._sleep_fn(decision.delay_s)
         try:
             async with self._client.stream("GET", url, timeout=self.timeout_s) as response:
                 if response.status_code != 200:
@@ -566,6 +651,28 @@ class HttpPeerTransport:
             )
             return None
 
+    async def fetch_node_status(self, peer_id: NodeId) -> NodeStatus | None:
+        """Fetch peer NodeStatus hint via GET /status."""
+        raw = await self._fetch_json(
+            peer_id=peer_id,
+            route="/status",
+            action="fetch_node_status",
+            height=0,
+            max_bytes=MAX_TX_OR_VOTE_BODY_BYTES,
+        )
+        if raw is None:
+            return None
+        try:
+            return NodeStatus.model_validate_json(raw)
+        except (ValidationError, ValueError) as exc:
+            logger.warning(
+                "Invalid NodeStatus payload node=%s peer=%s err=%s",
+                self.node_id,
+                peer_id,
+                exc,
+            )
+            return None
+
     async def fetch_finalized(self, peer_id: NodeId, height: int) -> FinalizedBlock | None:
         """Fetch committed FinalizedBlock via GET /blocks/{height} (height >= 1)."""
         if height < 1:
@@ -615,6 +722,35 @@ class HttpPeerTransport:
         last_result: PeerTransportResult | None = None
 
         for attempt in range(1, max_retries + 2):
+            if self.fault_injector is not None:
+                decision = self.fault_injector.evaluate(
+                    self.node_id,
+                    leader_id,
+                    "forward_transaction",
+                    allow_duplicate=False,
+                )
+                if decision.blocked:
+                    last_result = PeerTransportResult(
+                        node_id=self.node_id,
+                        peer_id=leader_id,
+                        action="forward_transaction",
+                        ok=False,
+                        retryable=True,
+                        error_code=decision.reason,
+                        error_message=(
+                            f"Fault injector blocked tx {tx.tx_id} forward to {leader_id} "
+                            f"({decision.reason})."
+                        ),
+                        tx_id=tx.tx_id,
+                        sent_bytes=len(payload_bytes),
+                        attempts=attempt,
+                    )
+                    if attempt <= max_retries:
+                        backoff = min(base_backoff_s * (2 ** (attempt - 1)), max_backoff_s)
+                        await self._sleep_fn(backoff)
+                    continue
+                if decision.delay_s > 0.0:
+                    await self._sleep_fn(decision.delay_s)
             try:
                 async with self._client.stream(
                     "POST",

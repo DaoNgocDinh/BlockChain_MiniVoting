@@ -14,6 +14,15 @@ from src.network.config import (
     load_cluster_config,
     load_runtime_timeouts,
 )
+from src.network.faults import (
+    FAULT_CONFIG_ENV_VAR,
+    FaultBlockReason,
+    FaultConfig,
+    FaultDecision,
+    FaultInjector,
+    FaultStats,
+    load_fault_injector_from_env,
+)
 from src.network.peer_ingress import (
     PeerIngressError,
     PeerIngressHandler,
@@ -28,6 +37,12 @@ __all__ = [
     "ClusterConfig",
     "EarlyBufferFullError",
     "EarlyVoteBufferError",
+    "FAULT_CONFIG_ENV_VAR",
+    "FaultBlockReason",
+    "FaultConfig",
+    "FaultDecision",
+    "FaultInjector",
+    "FaultStats",
     "FutureHeightRejectedError",
     "HttpPeerTransport",
     "MessageKind",
@@ -39,5 +54,6 @@ __all__ = [
     "RuntimeTimeouts",
     "StorageBackedPeerIngress",
     "load_cluster_config",
+    "load_fault_injector_from_env",
     "load_runtime_timeouts",
 ]

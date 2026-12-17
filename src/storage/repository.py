@@ -53,8 +53,11 @@ from src.storage.types import (
     ApplyResult,
     EquivocationRecord,
     ExecutionResult,
+    LedgerIntegrityBundle,
     LedgerSnapshot,
     RecoveryState,
+    StoredBlockRow,
+    StoredCommittedTxRow,
     TxIndexRecord,
 )
 
@@ -593,6 +596,135 @@ class NodeStorage:
                 height=int(row["height"]),
                 block_hash=str(row["block_hash"]),
                 tx_index=int(row["tx_index"]),
+            )
+
+    def load_committed_finalized_blocks(self) -> list[FinalizedBlock]:
+        """Load all committed FinalizedBlocks (height >= 1) in ascending height order."""
+        with self._read_tx() as conn:
+            self._require_initialized_metadata(conn)
+            rows = conn.execute(
+                """
+                SELECT proposal_json, certificate_json
+                FROM blocks
+                WHERE chain_id = ? AND height >= 1
+                ORDER BY height ASC
+                """,
+                (self.chain_id,),
+            ).fetchall()
+            blocks: list[FinalizedBlock] = []
+            for row in rows:
+                if row["proposal_json"] is None or row["certificate_json"] is None:
+                    raise StorageConflictError(
+                        "CORRUPTED_LEDGER",
+                        "Committed block row is missing proposal_json or certificate_json.",
+                    )
+                blocks.append(
+                    FinalizedBlock(
+                        proposal=Proposal.model_validate_json(row["proposal_json"]),
+                        certificate=CommitCertificate.model_validate_json(row["certificate_json"]),
+                    )
+                )
+            return blocks
+
+    def load_committed_tx_ids(self) -> frozenset[str]:
+        """Load all tx_id values indexed in committed_transactions in one snapshot."""
+        with self._read_tx() as conn:
+            self._require_initialized_metadata(conn)
+            rows = conn.execute(
+                """
+                SELECT tx_id FROM committed_transactions
+                WHERE chain_id = ?
+                """,
+                (self.chain_id,),
+            ).fetchall()
+            return frozenset(str(row["tx_id"]) for row in rows)
+
+    def load_integrity_bundle(self) -> LedgerIntegrityBundle:
+        """Load metadata, accounts, blocks, and committed tx index atomically for startup replay."""
+        with self._read_tx() as conn:
+            meta = self._require_initialized_metadata(conn)
+            snapshot = self._build_snapshot(conn, meta)
+
+            rows = conn.execute(
+                """
+                SELECT height, block_hash, prev_hash, proposer_id, timestamp_ms,
+                       tx_list_hash, state_hash, transaction_count,
+                       proposal_json, block_json, certificate_json
+                FROM blocks
+                WHERE chain_id = ?
+                ORDER BY height ASC
+                """,
+                (self.chain_id,),
+            ).fetchall()
+
+            genesis_row: StoredBlockRow | None = None
+            block_rows: list[StoredBlockRow] = []
+            for row in rows:
+                entry = StoredBlockRow(
+                    height=int(row["height"]),
+                    block_hash=str(row["block_hash"]),
+                    prev_hash=str(row["prev_hash"]),
+                    state_hash=str(row["state_hash"]),
+                    transaction_count=int(row["transaction_count"]),
+                    proposal_json=(
+                        str(row["proposal_json"]) if row["proposal_json"] is not None else None
+                    ),
+                    block_json=str(row["block_json"]),
+                    certificate_json=(
+                        str(row["certificate_json"])
+                        if row["certificate_json"] is not None
+                        else None
+                    ),
+                    timestamp_ms=(
+                        int(row["timestamp_ms"]) if row["timestamp_ms"] is not None else None
+                    ),
+                    proposer_id=(
+                        str(row["proposer_id"]) if row["proposer_id"] is not None else None
+                    ),
+                    tx_list_hash=(
+                        str(row["tx_list_hash"]) if row["tx_list_hash"] is not None else None
+                    ),
+                )
+                if entry.height == 0:
+                    genesis_row = entry
+                else:
+                    block_rows.append(entry)
+
+            tx_rows = conn.execute(
+                """
+                SELECT tx_id, height, block_hash, tx_index, tx_json
+                FROM committed_transactions
+                WHERE chain_id = ?
+                ORDER BY height ASC, tx_index ASC
+                """,
+                (self.chain_id,),
+            ).fetchall()
+            committed_tx_records = tuple(
+                TxIndexRecord(
+                    tx_id=str(row["tx_id"]),
+                    height=int(row["height"]),
+                    block_hash=str(row["block_hash"]),
+                    tx_index=int(row["tx_index"]),
+                )
+                for row in tx_rows
+            )
+            committed_tx_rows = tuple(
+                StoredCommittedTxRow(
+                    tx_id=str(row["tx_id"]),
+                    height=int(row["height"]),
+                    block_hash=str(row["block_hash"]),
+                    tx_index=int(row["tx_index"]),
+                    tx_json=str(row["tx_json"]) if row["tx_json"] is not None else "",
+                )
+                for row in tx_rows
+            )
+
+            return LedgerIntegrityBundle(
+                snapshot=snapshot,
+                genesis_row=genesis_row,
+                block_rows=tuple(block_rows),
+                committed_tx_records=committed_tx_records,
+                committed_tx_rows=committed_tx_rows,
             )
 
     def list_equivocations(self, height: int | None = None) -> list[EquivocationRecord]:

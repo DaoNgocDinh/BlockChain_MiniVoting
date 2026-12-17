@@ -13,8 +13,11 @@ from src.storage.types import (
     ApplyStatus,
     EquivocationRecord,
     ExecutionResult,
+    LedgerIntegrityBundle,
     LedgerSnapshot,
     RecoveryState,
+    StoredBlockRow,
+    StoredCommittedTxRow,
     TxIndexRecord,
 )
 
@@ -23,6 +26,7 @@ __all__ = [
     "ApplyStatus",
     "EquivocationRecord",
     "ExecutionResult",
+    "LedgerIntegrityBundle",
     "LedgerSnapshot",
     "NodeStorage",
     "RecoveryState",
@@ -31,6 +35,8 @@ __all__ = [
     "StorageError",
     "StorageNotFoundError",
     "StorageUnavailableError",
+    "StoredBlockRow",
+    "StoredCommittedTxRow",
     "TxIndexRecord",
     "compute_accounts_state_hash",
 ]
