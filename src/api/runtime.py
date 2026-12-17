@@ -252,10 +252,9 @@ class _SyncAwarePeerIngress(PeerIngressHandler):
         self._runtime = runtime
         self._inner = runtime.consensus.ingress
 
-    def _reject_if_syncing(self) -> None:
-        with self._runtime.consensus.lock:
-            state = self._runtime.consensus.engine.state
-        if state == ConsensusState.SYNCING:
+    def _require_not_syncing_locked(self) -> None:
+        """Reject proposal/vote while SYNCING; caller MUST hold self._runtime.consensus.lock."""
+        if self._runtime.consensus.engine.state == ConsensusState.SYNCING:
             raise PeerIngressError(
                 503,
                 "NODE_SYNCING",
@@ -263,35 +262,32 @@ class _SyncAwarePeerIngress(PeerIngressHandler):
             )
 
     def handle_propose(self, proposal: Proposal) -> PeerIngressResponse:
-        self._reject_if_syncing()
-        return self._inner.handle_propose(proposal)
+        with self._runtime.consensus.lock:
+            self._require_not_syncing_locked()
+            return self._inner.handle_propose(proposal)
 
     def handle_vote(self, vote: Vote, *, expected_phase: VotePhase) -> PeerIngressResponse:
-        self._reject_if_syncing()
-        return self._inner.handle_vote(vote, expected_phase=expected_phase)
+        with self._runtime.consensus.lock:
+            self._require_not_syncing_locked()
+            return self._inner.handle_vote(vote, expected_phase=expected_phase)
 
     def handle_finalized(self, finalized: FinalizedBlock) -> PeerIngressResponse:
         with self._runtime.consensus.lock:
             engine = self._runtime.consensus.engine
-            is_syncing = engine.state == ConsensusState.SYNCING
-            target_height = engine.target_height
-
-        if is_syncing:
-            if finalized.proposal.height > target_height:
-                resp = self._inner.handle_finalized(finalized)
-                if resp.receipt.outcome == "sync-required":
-                    self._runtime.sync_manager.schedule_sync(
-                        hint_height=finalized.proposal.height,
+            if engine.state == ConsensusState.SYNCING:
+                if finalized.proposal.height > engine.target_height:
+                    resp = self._inner.handle_finalized(finalized)
+                else:
+                    raise PeerIngressError(
+                        503,
+                        "NODE_SYNCING",
+                        "Node is syncing committed blocks from peers.",
                     )
-                return resp
-            raise PeerIngressError(
-                503,
-                "NODE_SYNCING",
-                "Node is syncing committed blocks from peers.",
-            )
+            else:
+                resp = self._inner.handle_finalized(finalized)
 
-        resp = self._inner.handle_finalized(finalized)
         if resp.receipt.outcome == "sync-required":
+            self._runtime.sync_manager.record_verified_target_height(finalized.proposal.height)
             self._runtime.sync_manager.schedule_sync(
                 hint_height=finalized.proposal.height,
             )
@@ -346,10 +342,42 @@ class NodeRuntime:
             storage=storage,
             clock=clock,
             on_sync_completed=self._on_sync_completed,
+            on_safety_halt=self._on_sync_safety_halt,
         )
         self.peer_ingress: PeerIngressHandler = _SyncAwarePeerIngress(self)
+        self.consensus.transport_adapter.set_callbacks(
+            on_timer_fire=self._handle_consensus_timer,
+            on_proposal_fetched=self._handle_fetched_proposal,
+        )
 
         self.storage.register_commit_listener(self._on_block_committed)
+
+    def _on_sync_safety_halt(self, reason: str) -> None:
+        self._enter_safety_halt(reason, storage_corrupted=False)
+
+    def _handle_consensus_timer(self, token: Any) -> None:
+        with self.consensus.lock:
+            if self.consensus.engine.state in (
+                ConsensusState.SYNCING,
+                ConsensusState.SAFETY_HALT,
+            ):
+                return
+            self.consensus.ingress.handle_timer(token)
+
+    def _handle_fetched_proposal(self, proposal: Mapping[str, Any], peer_id: str) -> None:
+        with self.consensus.lock:
+            if self.consensus.engine.state in (
+                ConsensusState.SYNCING,
+                ConsensusState.SAFETY_HALT,
+            ):
+                logger.info(
+                    "Ignoring fetched proposal while state=%s node=%s peer=%s",
+                    self.consensus.engine.state.value,
+                    self.node_id,
+                    peer_id,
+                )
+                return
+            self.consensus.ingress.handle_fetched_proposal(proposal, peer_id)
 
     @property
     def is_leader(self) -> bool:
@@ -513,6 +541,13 @@ class NodeRuntime:
             genesis_stored = parse_strict_json(bundle.genesis_row.block_json.encode("utf-8"))
             if (
                 bundle.genesis_row.block_hash != self.genesis_record.genesis_hash
+                or bundle.genesis_row.prev_hash != self.genesis_record.genesis.prev_hash
+                or bundle.genesis_row.proposer_id is not None
+                or bundle.genesis_row.timestamp_ms is not None
+                or bundle.genesis_row.tx_list_hash is not None
+                or bundle.genesis_row.transaction_count != 0
+                or bundle.genesis_row.proposal_json is not None
+                or bundle.genesis_row.certificate_json is not None
                 or genesis_stored != self.genesis_record.model_dump()
             ):
                 raise CoreValidationError(
@@ -568,6 +603,9 @@ class NodeRuntime:
                 if (
                     row.block_hash != block_dict.get("block_hash")
                     or row.prev_hash != header.get("prev_hash")
+                    or row.proposer_id != header.get("proposer_id")
+                    or row.timestamp_ms != header.get("timestamp_ms")
+                    or row.tx_list_hash != header.get("tx_list_hash")
                     or row.state_hash != header.get("state_hash")
                     or row.transaction_count != len(txs)
                 ):
@@ -879,14 +917,21 @@ class NodeRuntime:
                 engine = self.consensus.engine
                 state = engine.state
                 retry_count = engine.retry_count
+                committed_height = engine.committed_height
             if state == ConsensusState.SAFETY_HALT:
                 break
-            should_probe = state in (
-                ConsensusState.WAIT_PROPOSAL,
-                ConsensusState.LEADER_UNAVAILABLE,
-                ConsensusState.STALLED,
-            ) or (
-                state in (ConsensusState.PREPARING, ConsensusState.COMMITTING) and retry_count >= 1
+            should_probe = (
+                self.sync_manager.has_verified_gap(committed_height)
+                or state
+                in (
+                    ConsensusState.WAIT_PROPOSAL,
+                    ConsensusState.LEADER_UNAVAILABLE,
+                    ConsensusState.STALLED,
+                )
+                or (
+                    state in (ConsensusState.PREPARING, ConsensusState.COMMITTING)
+                    and retry_count >= 1
+                )
             )
             if not should_probe:
                 continue
@@ -1099,7 +1144,12 @@ class NodeRuntime:
         )
 
     def get_status(self) -> NodeStatus:
-        return self.consensus.get_node_status()
+        status = self.consensus.get_node_status()
+        if status.sync_state == "SYNCED" and self.sync_manager.has_verified_gap(
+            status.committed_height
+        ):
+            return status.model_copy(update={"sync_state": "SYNCING"})
+        return status
 
     def get_round_status(self, height: int) -> RoundStatus | None:
         return self.consensus.get_round_status(height)

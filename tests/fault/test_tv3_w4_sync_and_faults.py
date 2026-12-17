@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -42,7 +43,7 @@ from fastapi.testclient import TestClient
 
 from src.api.app import create_app
 from src.api.runtime import NodeRuntime
-from src.api.schemas import FinalizedBlock, NodeId, Proposal, Transaction, Vote
+from src.api.schemas import FinalizedBlock, NodeId, NodeStatus, Proposal, Transaction, Vote
 from src.consensus import (
     ConsensusChainContext,
     ConsensusError,
@@ -64,8 +65,10 @@ from src.network.faults import (
     FaultInjector,
     load_fault_injector_from_env,
 )
+from src.network.peer_ingress import PeerIngressError
+from src.network.sync import BlockSyncManager
 from src.network.transport import HttpPeerTransport
-from src.storage import NodeStorage, StorageBusyError
+from src.storage import NodeStorage, StorageBusyError, StorageUnavailableError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NODE_IDS: tuple[NodeId, ...] = ("node1", "node2", "node3", "node4")
@@ -1759,6 +1762,7 @@ async def test_p2_sync_finally_recovers_from_storage_busy_and_reports_node_halte
         ),
     )
     rt_busy.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(rt_busy)
     try:
 
         def _start_busy() -> None:
@@ -1807,3 +1811,823 @@ async def test_p2_sync_finally_recovers_from_storage_busy_and_reports_node_halte
         assert rt_halted.is_consensus_ready() is False
     finally:
         await rt_halted.aclose()
+
+
+# =============================================================================
+# 9. Review Regression Tests (P1 Halt/Sync-Lock & P2 Verified Gap/Budget/Timestamp)
+# =============================================================================
+
+
+def _build_two_finalized_blocks(
+    env_cfg: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Build two sequential signed FinalizedBlocks (heights 1 and 2) from dev genesis."""
+    core_ctx = ChainContext.from_genesis_record(env_cfg["genesis_record"])
+    consensus_ctx = ConsensusChainContext.from_genesis_record(env_cfg["genesis_record"])
+    alice_priv, _ = env_cfg["wallets"]["alice"]
+    bob_priv, bob_addr = env_cfg["wallets"]["bob"]
+    _, carol_addr = env_cfg["wallets"]["carol"]
+
+    snap0 = LedgerSnapshot.genesis(core_ctx)
+    tx1 = build_signed_transaction(
+        alice_priv, chain_id=env_cfg["chain_id"], recipient=bob_addr, amount=15, nonce=1
+    )
+    b1 = build_block(snap0, [tx1], core_ctx, timestamp_ms=1_763_784_000_000)
+    fin1 = _make_signed_finalized_block(
+        block=b1,
+        validator_priv=env_cfg["validator_priv"],
+        signers=("node1", "node2", "node3"),
+        consensus_ctx=consensus_ctx,
+    )
+
+    from src.core.execution import execute_block
+
+    exec1 = execute_block(snap0, [tx1], core_ctx)
+    snap1 = LedgerSnapshot(
+        committed_height=1,
+        tip_hash=b1["block_hash"],
+        state_hash=exec1.state_hash,
+        accounts=tuple(exec1.accounts),
+    )
+    tx2 = build_signed_transaction(
+        bob_priv, chain_id=env_cfg["chain_id"], recipient=carol_addr, amount=10, nonce=1
+    )
+    b2 = build_block(snap1, [tx2], core_ctx, timestamp_ms=1_763_784_002_000)
+    fin2 = _make_signed_finalized_block(
+        block=b2,
+        validator_priv=env_cfg["validator_priv"],
+        signers=("node1", "node2", "node3"),
+        consensus_ctx=consensus_ctx,
+    )
+    return b1, fin1, b2, fin2
+
+
+async def _stop_sync_monitor(runtime: NodeRuntime) -> None:
+    """Stop periodic background sync monitor so tests drive exact single sync runs."""
+    task = runtime._sync_monitor_task
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    runtime._sync_monitor_task = None
+
+
+@pytest.mark.anyio
+async def test_p1_sync_storage_unavailable_keeps_safety_halt_and_storage_busy_recovers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1 #1: Severe StorageUnavailableError during sync keeps SAFETY_HALT; STORAGE_BUSY retries."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p1-halt")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    b1, fin1, b2, fin2 = _build_two_finalized_blocks(env_cfg)
+    prop1 = Proposal.model_validate(fin1["proposal"])
+    prop2 = Proposal.model_validate(fin2["proposal"])
+
+    def _peer_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port != env_cfg["ports"]["node2"]:
+            raise httpx.ConnectError("peer offline", request=request)
+        if request.url.path == "/consensus/status":
+            return httpx.Response(
+                200,
+                json={
+                    "node_id": "node2",
+                    "height": 1,
+                    "committed_height": 2,
+                    "target_height": 3,
+                    "consensus_state": "DECIDED",
+                    "phase": "COMMIT",
+                    "proposal_hash": b2["block_hash"],
+                    "prepare_count": 0,
+                    "commit_count": 3,
+                    "is_locked": False,
+                    "observed_at_ms": 1_763_784_002_000,
+                },
+            )
+        if request.url.path == "/blocks/1":
+            return httpx.Response(200, json=fin1)
+        if request.url.path == "/blocks/2":
+            return httpx.Response(200, json=fin2)
+        return httpx.Response(404, json={"detail": {"code": "BLOCK_NOT_FOUND", "message": "none"}})
+
+    # Case A: StorageUnavailableError on first block (height 1) must keep SAFETY_HALT.
+    rt_first = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        storage=NodeStorage(
+            tmp_path / "data" / "n4_first" / "ledger.sqlite", chain_id=env_cfg["chain_id"]
+        ),
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_peer_handler)
+        ),
+    )
+    rt_first.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(rt_first)
+    try:
+        real_apply = rt_first.storage.apply_committed_block
+
+        def _fail_unavailable(*_args: Any, **_kwargs: Any) -> Any:
+            raise StorageUnavailableError("simulated disk I/O error on height 1")
+
+        monkeypatch.setattr(rt_first.storage, "apply_committed_block", _fail_unavailable)
+        res = await rt_first.sync_from_peers()
+        assert res.status == "HALTED"
+        assert res.error_code == "NODE_HALTED"
+        assert res.committed_height == 0
+
+        # Restore write function: node MUST stay halted and refuse to sign PREPARE.
+        monkeypatch.setattr(rt_first.storage, "apply_committed_block", real_apply)
+        assert rt_first.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_first.halt_reason is not None
+        assert rt_first.is_consensus_ready() is False
+        assert rt_first.get_health().consensus_ready is False
+        with pytest.raises(ConsensusError) as status_exc:
+            rt_first.get_status()
+        assert status_exc.value.status_code == 503
+        assert status_exc.value.code == "NODE_HALTED"
+
+        with pytest.raises(PeerIngressError) as prop_exc:
+            rt_first.peer_ingress.handle_propose(prop1)
+        assert prop_exc.value.status_code == 503
+        assert prop_exc.value.code == "NODE_HALTED"
+        rt_first._handle_fetched_proposal(fin1["proposal"], "node1")
+        assert rt_first.storage.get_own_signed_vote(1, "PREPARE") is None
+    finally:
+        await rt_first.aclose()
+
+    # Case B: StorageUnavailableError on height 2 after committing height 1 must keep SAFETY_HALT.
+    rt_second = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        storage=NodeStorage(
+            tmp_path / "data" / "n4_second" / "ledger.sqlite", chain_id=env_cfg["chain_id"]
+        ),
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_peer_handler)
+        ),
+    )
+    rt_second.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(rt_second)
+    try:
+        real_apply2 = rt_second.storage.apply_committed_block
+
+        def _fail_on_h2(finalized: FinalizedBlock, base: Any, result: Any) -> Any:
+            if finalized.proposal.height == 2:
+                raise StorageUnavailableError("simulated disk I/O error on height 2")
+            return real_apply2(finalized, base, result)
+
+        monkeypatch.setattr(rt_second.storage, "apply_committed_block", _fail_on_h2)
+        res2 = await rt_second.sync_from_peers()
+        assert res2.status == "HALTED"
+        assert res2.error_code == "NODE_HALTED"
+        assert res2.committed_height == 1
+        assert res2.synced_blocks == 1
+
+        monkeypatch.setattr(rt_second.storage, "apply_committed_block", real_apply2)
+        assert rt_second.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_second.is_consensus_ready() is False
+        with pytest.raises(ConsensusError) as status_exc2:
+            rt_second.get_status()
+        assert status_exc2.value.status_code == 503
+        assert status_exc2.value.code == "NODE_HALTED"
+
+        with pytest.raises(PeerIngressError) as prop_exc2:
+            rt_second.peer_ingress.handle_propose(prop2)
+        assert prop_exc2.value.status_code == 503
+        assert prop_exc2.value.code == "NODE_HALTED"
+        assert rt_second.storage.get_own_signed_vote(2, "PREPARE") is None
+    finally:
+        await rt_second.aclose()
+
+    # Case C (contrast): Transient StorageBusyError must NOT halt and must recover on retry.
+    rt_busy = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        storage=NodeStorage(
+            tmp_path / "data" / "n4_busy" / "ledger.sqlite", chain_id=env_cfg["chain_id"]
+        ),
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_peer_handler)
+        ),
+    )
+    rt_busy.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(rt_busy)
+    try:
+        real_apply_busy = rt_busy.storage.apply_committed_block
+
+        def _raise_busy(*_args: Any, **_kwargs: Any) -> Any:
+            raise StorageBusyError("simulated SQLITE_BUSY during sync commit")
+
+        monkeypatch.setattr(rt_busy.storage, "apply_committed_block", _raise_busy)
+        res_busy = await rt_busy.sync_from_peers()
+        assert res_busy.status == "FAILED"
+        assert res_busy.error_code == "STORAGE_BUSY"
+        assert res_busy.committed_height == 0
+        assert rt_busy.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert rt_busy.is_consensus_ready() is True
+
+        # Once DB lock clears, next sync converges cleanly to height 2.
+        monkeypatch.setattr(rt_busy.storage, "apply_committed_block", real_apply_busy)
+        res_ok = await rt_busy.sync_from_peers()
+        assert res_ok.status == "SYNCED"
+        assert res_ok.committed_height == 2
+        assert res_ok.synced_blocks == 2
+        assert rt_busy.get_status().sync_state == "SYNCED"
+    finally:
+        await rt_busy.aclose()
+
+
+@pytest.mark.anyio
+async def test_p1_concurrent_propose_vote_and_fetched_proposal_blocked_during_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1 #2: Concurrent handle_propose/handle_vote/fetched_proposal cannot sign during SYNCING."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p1-race")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    consensus_ctx = ConsensusChainContext.from_genesis_record(env_cfg["genesis_record"])
+    _b1, fin1, b2, fin2 = _build_two_finalized_blocks(env_cfg)
+    prop2 = Proposal.model_validate(fin2["proposal"])
+    vote2 = Vote.model_validate(
+        make_signed_vote(
+            context=consensus_ctx,
+            height=2,
+            phase="PREPARE",
+            block_hash=b2["block_hash"],
+            sender_id="node1",
+            private_key_hex=env_cfg["validator_priv"]["node1"],
+        )
+    )
+
+    def _peer_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port != env_cfg["ports"]["node2"]:
+            raise httpx.ConnectError("peer offline", request=request)
+        if request.url.path == "/consensus/status":
+            return httpx.Response(
+                200,
+                json={
+                    "node_id": "node2",
+                    "height": 1,
+                    "committed_height": 2,
+                    "target_height": 3,
+                    "consensus_state": "DECIDED",
+                    "phase": "COMMIT",
+                    "proposal_hash": b2["block_hash"],
+                    "prepare_count": 0,
+                    "commit_count": 3,
+                    "is_locked": False,
+                    "observed_at_ms": 1_763_784_002_000,
+                },
+            )
+        if request.url.path == "/blocks/1":
+            return httpx.Response(200, json=fin1)
+        if request.url.path == "/blocks/2":
+            return httpx.Response(200, json=fin2)
+        return httpx.Response(404, json={"detail": {"code": "BLOCK_NOT_FOUND", "message": "none"}})
+
+    runtime = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_peer_handler)
+        ),
+    )
+
+    # Coordinate sync pausing inside fetch_finalized(height=2) while engine.state == SYNCING,
+    # AND test a worker thread racing against consensus.lock right as height 1 commits.
+    h2_fetch_entered = asyncio.Event()
+    allow_h2_fetch = asyncio.Event()
+    real_fetch_finalized = runtime.transport.fetch_finalized
+    real_apply = runtime.storage.apply_committed_block
+    commit1_entered = threading.Event()
+    race_thread_entered = threading.Event()
+
+    async def _gated_fetch_finalized(peer_id: NodeId, height: int) -> FinalizedBlock | None:
+        if height == 2:
+            h2_fetch_entered.set()
+            await allow_h2_fetch.wait()
+        return await real_fetch_finalized(peer_id, height)
+
+    def _apply_with_race_window(finalized: FinalizedBlock, base: Any, result: Any) -> Any:
+        res = real_apply(finalized, base, result)
+        if finalized.proposal.height == 1:
+            commit1_entered.set()
+            race_thread_entered.wait(timeout=3.0)
+            time.sleep(0.03)
+        return res
+
+    monkeypatch.setattr(runtime.transport, "fetch_finalized", _gated_fetch_finalized)
+    monkeypatch.setattr(runtime.storage, "apply_committed_block", _apply_with_race_window)
+    runtime.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(runtime)
+    try:
+        # Thread 1 races directly on consensus.lock during height-1 commit -> SYNCING transition.
+        race_outcome: dict[str, Any] = {}
+
+        def _lock_race_propose_worker() -> None:
+            assert commit1_entered.wait(timeout=5.0)
+            race_thread_entered.set()
+            try:
+                race_outcome["resp"] = runtime.peer_ingress.handle_propose(prop2)
+            except PeerIngressError as exc:
+                race_outcome["err"] = exc
+
+        # Threads 2 & 3 fire once height-2 fetch is actively awaiting while engine.state == SYNCING.
+        thread_ready = threading.Event()
+        release_thread = threading.Event()
+        propose_outcome: dict[str, Any] = {}
+        vote_outcome: dict[str, Any] = {}
+
+        def _propose_worker() -> None:
+            thread_ready.set()
+            release_thread.wait(timeout=5.0)
+            try:
+                propose_outcome["resp"] = runtime.peer_ingress.handle_propose(prop2)
+            except PeerIngressError as exc:
+                propose_outcome["err"] = exc
+
+        def _vote_worker() -> None:
+            release_thread.wait(timeout=5.0)
+            try:
+                vote_outcome["resp"] = runtime.peer_ingress.handle_vote(
+                    vote2, expected_phase="PREPARE"
+                )
+            except PeerIngressError as exc:
+                vote_outcome["err"] = exc
+
+        t_race = threading.Thread(target=_lock_race_propose_worker, daemon=True)
+        t_prop = threading.Thread(target=_propose_worker, daemon=True)
+        t_vote = threading.Thread(target=_vote_worker, daemon=True)
+        t_race.start()
+        t_prop.start()
+        t_vote.start()
+        assert thread_ready.wait(timeout=3.0)
+
+        sync_task = asyncio.create_task(runtime.sync_from_peers())
+        await asyncio.wait_for(h2_fetch_entered.wait(), timeout=3.0)
+        assert runtime.consensus.engine.state == ConsensusState.SYNCING
+        assert runtime.storage.load_snapshot().committed_height == 1
+
+        # Fire concurrent handle_propose, handle_vote, and fetched_proposal callback while SYNCING.
+        release_thread.set()
+        await asyncio.to_thread(t_race.join, 5.0)
+        await asyncio.to_thread(t_prop.join, 5.0)
+        await asyncio.to_thread(t_vote.join, 5.0)
+        runtime._handle_fetched_proposal(fin2["proposal"], "node1")
+
+        assert isinstance(race_outcome.get("err"), PeerIngressError)
+        assert race_outcome["err"].status_code == 503
+        assert race_outcome["err"].code == "NODE_SYNCING"
+        assert isinstance(propose_outcome.get("err"), PeerIngressError)
+        assert propose_outcome["err"].status_code == 503
+        assert propose_outcome["err"].code == "NODE_SYNCING"
+        assert isinstance(vote_outcome.get("err"), PeerIngressError)
+        assert vote_outcome["err"].status_code == 503
+        assert vote_outcome["err"].code == "NODE_SYNCING"
+        assert runtime.consensus.engine.state == ConsensusState.SYNCING
+        assert runtime.storage.get_own_signed_vote(2, "PREPARE") is None
+
+        # Resume height 2 fetch; sync completes and node returns to normal consensus.
+        allow_h2_fetch.set()
+        sync_res = await asyncio.wait_for(sync_task, timeout=5.0)
+        assert sync_res.status == "SYNCED"
+        assert sync_res.committed_height == 2
+        assert runtime.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert runtime.is_consensus_ready() is True
+    finally:
+        commit1_entered.set()
+        race_thread_entered.set()
+        release_thread.set()
+        allow_h2_fetch.set()
+        await runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_p2_verified_gap_never_reports_synced_until_missing_block_commits(
+    tmp_path: Path,
+) -> None:
+    """P2 #3: Verified 202 proof blocks SYNCED until missing height commits."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p2-gap")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    _b1, fin1, b2, fin2 = _build_two_finalized_blocks(env_cfg)
+    fin2_model = FinalizedBlock.model_validate(fin2)
+    serve_block_2 = {"enabled": False}
+
+    def _peer_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port != env_cfg["ports"]["node2"]:
+            raise httpx.ConnectError("peer offline", request=request)
+        if request.url.path == "/consensus/status":
+            return httpx.Response(
+                200,
+                json={
+                    "node_id": "node2",
+                    "height": 1,
+                    "committed_height": 2 if serve_block_2["enabled"] else 1,
+                    "target_height": 3 if serve_block_2["enabled"] else 2,
+                    "consensus_state": "DECIDED",
+                    "phase": "COMMIT",
+                    "proposal_hash": b2["block_hash"],
+                    "prepare_count": 0,
+                    "commit_count": 3,
+                    "is_locked": False,
+                    "observed_at_ms": 1_763_784_002_000,
+                },
+            )
+        if request.url.path == "/blocks/1":
+            return httpx.Response(200, json=fin1)
+        if request.url.path == "/blocks/2" and serve_block_2["enabled"]:
+            return httpx.Response(200, json=fin2)
+        return httpx.Response(404, json={"detail": {"code": "BLOCK_NOT_FOUND", "message": "none"}})
+
+    runtime = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_peer_handler)
+        ),
+    )
+    runtime.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(runtime)
+    try:
+        # Deliver cryptographically verified height-2 FinalizedBlock while node4 is at height 0.
+        resp = runtime.peer_ingress.handle_finalized(fin2_model)
+        assert resp.status_code == 202
+        assert resp.receipt.outcome == "sync-required"
+        assert runtime.sync_manager.verified_target_height == 2
+
+        # Wait until the scheduled sync run finishes with block 1 committed and block 2 still 404.
+        await _wait_condition(
+            lambda: (
+                runtime.sync_manager.last_result is not None
+                and runtime.sync_manager.last_result.committed_height == 1
+                and runtime.sync_manager._active_task is None
+            ),
+            timeout_s=5.0,
+            desc="partial sync run completing at height 1",
+        )
+        partial_res = runtime.sync_manager.last_result
+        assert partial_res is not None
+        assert partial_res.committed_height == 1
+        assert partial_res.status == "PARTIAL"
+        assert partial_res.status != "SYNCED"
+
+        status_while_missing = runtime.get_status()
+        assert status_while_missing.committed_height == 1
+        assert status_while_missing.sync_state == "SYNCING"
+
+        # Once peer has block 2, sync reaches height 2 with exact tip/state hash & single apply.
+        serve_block_2["enabled"] = True
+        full_res = await runtime.sync_from_peers()
+        assert full_res.status == "SYNCED"
+        assert full_res.committed_height == 2
+        assert full_res.synced_blocks == 1
+
+        status_synced = runtime.get_status()
+        assert status_synced.committed_height == 2
+        assert status_synced.tip_hash == b2["block_hash"]
+        assert status_synced.sync_state == "SYNCED"
+        assert runtime.storage.load_snapshot().state_hash == b2["header"]["state_hash"]
+        assert runtime.get_metrics().transactions.committed == 2
+    finally:
+        await runtime.aclose()
+
+    # Contrast: unsigned /status claiming higher height must NOT set verified gap or pause voting.
+    def _unsigned_only_peer(request: httpx.Request) -> httpx.Response:
+        if request.url.port != env_cfg["ports"]["node2"]:
+            raise httpx.ConnectError("peer offline", request=request)
+        if request.url.path == "/consensus/status":
+            return httpx.Response(
+                200,
+                json={
+                    "node_id": "node2",
+                    "height": 1,
+                    "committed_height": 9,
+                    "target_height": 10,
+                    "consensus_state": "WAIT_PROPOSAL",
+                    "phase": "PROPOSE",
+                    "proposal_hash": None,
+                    "prepare_count": 0,
+                    "commit_count": 0,
+                    "is_locked": False,
+                    "observed_at_ms": 1_763_784_002_000,
+                },
+            )
+        return httpx.Response(404, json={"detail": {"code": "BLOCK_NOT_FOUND", "message": "none"}})
+
+    rt_unsigned = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+        storage=NodeStorage(
+            tmp_path / "data" / "n4_unsigned" / "ledger.sqlite", chain_id=env_cfg["chain_id"]
+        ),
+        http_transport=HttpPeerTransport(
+            "node4", cluster_cfg, transport=httpx.MockTransport(_unsigned_only_peer)
+        ),
+    )
+    rt_unsigned.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(rt_unsigned)
+    try:
+        res_u = await rt_unsigned.sync_from_peers()
+        assert res_u.status == "FAILED"
+        assert rt_unsigned.sync_manager.verified_target_height == 0
+        assert rt_unsigned.get_status().sync_state == "SYNCED"
+        assert rt_unsigned.is_consensus_ready() is True
+        # Voting is NOT paused solely because of an unsigned peer status claim.
+        prop_resp = rt_unsigned.peer_ingress.handle_propose(
+            Proposal.model_validate(fin1["proposal"])
+        )
+        assert prop_resp.receipt.outcome == "accepted"
+    finally:
+        await rt_unsigned.aclose()
+
+
+@pytest.mark.anyio
+async def test_p2_sync_request_budget_enforced_across_probe_fallback_and_fetch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2 #4a: max_requests_per_run caps ALL transport calls including probe & fallback."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p2-budget")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    b1, fin1, _b2, _fin2 = _build_two_finalized_blocks(env_cfg)
+    fin1_model = FinalizedBlock.model_validate(fin1)
+
+    runtime = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    calls = {"peer_status": 0, "node_status": 0, "finalized": 0}
+
+    async def _fake_peer_status(peer_id: NodeId, height: int) -> None:
+        calls["peer_status"] += 1
+        return None
+
+    async def _fake_node_status(peer_id: NodeId) -> NodeStatus:
+        calls["node_status"] += 1
+        return NodeStatus(
+            protocol_version=PROTOCOL_VERSION,
+            chain_id=env_cfg["chain_id"],
+            node_id=peer_id,
+            leader_id="node1",
+            committed_height=1,
+            tip_hash=b1["block_hash"],
+            target_height=2,
+            consensus_state="WAIT_PROPOSAL",
+            phase="PROPOSE",
+            sync_state="SYNCED",
+            observed_at_ms=1_763_784_000_000,
+        )
+
+    async def _fake_fetch_finalized(peer_id: NodeId, height: int) -> FinalizedBlock | None:
+        calls["finalized"] += 1
+        return fin1_model if height == 1 else None
+
+    monkeypatch.setattr(runtime.transport, "fetch_peer_status", _fake_peer_status)
+    monkeypatch.setattr(runtime.transport, "fetch_node_status", _fake_node_status)
+    monkeypatch.setattr(runtime.transport, "fetch_finalized", _fake_fetch_finalized)
+
+    sync_mgr = BlockSyncManager(
+        node_id="node4",
+        cluster_config=cluster_cfg,
+        transport=runtime.transport,
+        consensus=runtime.consensus,
+        storage=runtime.storage,
+        clock=runtime.clock,
+        max_requests_per_run=4,
+        run_deadline_s=5.0,
+    )
+    runtime.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(runtime)
+    calls["peer_status"] = 0
+    calls["node_status"] = 0
+    calls["finalized"] = 0
+    try:
+        res = await sync_mgr.sync_to_height()
+        actual_calls = calls["peer_status"] + calls["node_status"] + calls["finalized"]
+        assert actual_calls == res.requests_made
+        assert actual_calls <= 4
+        assert calls["finalized"] == 0
+        assert res.status == "FAILED"
+        assert res.error_code == "SYNC_BUDGET_EXHAUSTED"
+    finally:
+        await sync_mgr.aclose()
+        await runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_p2_sync_run_deadline_aborts_hung_probe_and_releases_sync_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2 #4b: run_deadline_s bounds peer probes, cancels hung tasks, and releases _sync_lock."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-p2-deadline")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    b1, fin1, _b2, _fin2 = _build_two_finalized_blocks(env_cfg)
+    fin1_model = FinalizedBlock.model_validate(fin1)
+
+    runtime = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    never_set = asyncio.Event()
+    cancelled_probes = 0
+
+    async def _hung_peer_status(peer_id: NodeId, height: int) -> None:
+        nonlocal cancelled_probes
+        try:
+            await never_set.wait()
+        except asyncio.CancelledError:
+            cancelled_probes += 1
+            raise
+        return None
+
+    monkeypatch.setattr(runtime.transport, "fetch_peer_status", _hung_peer_status)
+
+    sync_mgr = BlockSyncManager(
+        node_id="node4",
+        cluster_config=cluster_cfg,
+        transport=runtime.transport,
+        consensus=runtime.consensus,
+        storage=runtime.storage,
+        clock=runtime.clock,
+        max_requests_per_run=16,
+        run_deadline_s=0.1,
+    )
+    runtime.start(asyncio.get_running_loop())
+    await _stop_sync_monitor(runtime)
+    cancelled_probes = 0
+    try:
+        t0 = time.monotonic()
+        res_timeout = await sync_mgr.sync_to_height()
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 0.5, f"Hung probe was not aborted within deadline: elapsed={elapsed:.3f}s"
+        assert res_timeout.status == "FAILED"
+        assert res_timeout.error_code == "SYNC_TIMEOUT"
+        assert res_timeout.requests_made == 3
+        assert cancelled_probes == 3
+        assert sync_mgr._sync_lock.locked() is False
+
+        # Restore responsive transport: subsequent sync run must acquire lock and commit cleanly.
+        async def _healthy_peer_status(peer_id: NodeId, height: int) -> None:
+            return None
+
+        async def _healthy_node_status(peer_id: NodeId) -> NodeStatus:
+            return NodeStatus(
+                protocol_version=PROTOCOL_VERSION,
+                chain_id=env_cfg["chain_id"],
+                node_id=peer_id,
+                leader_id="node1",
+                committed_height=1,
+                tip_hash=b1["block_hash"],
+                target_height=2,
+                consensus_state="WAIT_PROPOSAL",
+                phase="PROPOSE",
+                sync_state="SYNCED",
+                observed_at_ms=1_763_784_000_000,
+            )
+
+        async def _healthy_fetch_finalized(peer_id: NodeId, height: int) -> FinalizedBlock | None:
+            return fin1_model if height == 1 else None
+
+        monkeypatch.setattr(runtime.transport, "fetch_peer_status", _healthy_peer_status)
+        monkeypatch.setattr(runtime.transport, "fetch_node_status", _healthy_node_status)
+        monkeypatch.setattr(runtime.transport, "fetch_finalized", _healthy_fetch_finalized)
+        sync_mgr.run_deadline_s = 5.0
+
+        res_ok = await sync_mgr.sync_to_height()
+        assert res_ok.status == "SYNCED"
+        assert res_ok.committed_height == 1
+        assert res_ok.synced_blocks == 1
+    finally:
+        await sync_mgr.aclose()
+        await runtime.aclose()
+
+
+def test_p2_t26_tampered_blocks_timestamp_ms_triggers_safety_halt(tmp_path: Path) -> None:
+    """P2 #5: Tampering only blocks.timestamp_ms must be detected at startup (SAFETY_HALT)."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-t26-ts")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    b1, fin1, _b2, _fin2 = _build_two_finalized_blocks(env_cfg)
+    fin1_model = FinalizedBlock.model_validate(fin1)
+
+    # Commit valid block 1 on node1 and verify intact DB serves matching timestamps.
+    rt_init = NodeRuntime.create(
+        node_id="node1",
+        private_key_hex=env_cfg["validator_priv"]["node1"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    app_init = create_app(runtime=rt_init)
+    with TestClient(app_init) as client:
+        resp_apply = rt_init.peer_ingress.handle_finalized(fin1_model)
+        assert resp_apply.receipt.outcome == "applied"
+        page = rt_init.storage.list_block_summaries(1, 1)
+        assert len(page.items) == 1
+        r_blk = client.get("/blocks/1")
+        assert r_blk.status_code == 200
+        assert (
+            page.items[0].timestamp_ms
+            == r_blk.json()["proposal"]["block"]["header"]["timestamp_ms"]
+        )
+        assert page.items[0].timestamp_ms == b1["header"]["timestamp_ms"]
+
+    # Tamper ONLY blocks.timestamp_ms at height 1 and restart node1.
+    db_path = cluster_cfg.get_node("node1").db_path
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("UPDATE blocks SET timestamp_ms = timestamp_ms + 1000 WHERE height = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    rt_tampered = NodeRuntime.create(
+        node_id="node1",
+        private_key_hex=env_cfg["validator_priv"]["node1"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    app_tampered = create_app(runtime=rt_tampered)
+    with TestClient(app_tampered) as client:
+        assert rt_tampered.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_tampered.halt_reason is not None
+        assert "CORRUPTED_LEDGER" in rt_tampered.halt_reason
+
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["consensus_ready"] is False
+
+        r_status = client.get("/status")
+        assert r_status.status_code == 503
+        assert r_status.json()["detail"]["code"] == "NODE_HALTED"
+
+        r_blocks = client.get("/blocks")
+        assert r_blocks.status_code == 503
+        assert r_blocks.json()["detail"]["code"] == "NODE_HALTED"
+
+        r_blk1 = client.get("/blocks/1")
+        assert r_blk1.status_code == 503
+        assert r_blk1.json()["detail"]["code"] == "NODE_HALTED"
+
+    # Also verify tampering genesis row timestamp_ms (must be NULL) triggers SAFETY_HALT.
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE blocks SET timestamp_ms = ? WHERE height = 1",
+            (b1["header"]["timestamp_ms"],),
+        )
+        conn.execute("UPDATE blocks SET timestamp_ms = 1234567890 WHERE height = 0")
+        conn.commit()
+    finally:
+        conn.close()
+
+    rt_genesis_tampered = NodeRuntime.create(
+        node_id="node1",
+        private_key_hex=env_cfg["validator_priv"]["node1"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    app_gen = create_app(runtime=rt_genesis_tampered)
+    with TestClient(app_gen) as client:
+        assert rt_genesis_tampered.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert client.get("/health").json()["consensus_ready"] is False
+        assert client.get("/status").status_code == 503

@@ -95,6 +95,9 @@ class StoredBlockRow:
     proposal_json: str | None
     block_json: str
     certificate_json: str | None
+    timestamp_ms: int | None = None
+    proposer_id: str | None = None
+    tx_list_hash: str | None = None
 
 
 @dataclass(frozen=True)

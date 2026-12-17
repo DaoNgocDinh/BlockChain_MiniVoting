@@ -646,7 +646,8 @@ class NodeStorage:
 
             rows = conn.execute(
                 """
-                SELECT height, block_hash, prev_hash, state_hash, transaction_count,
+                SELECT height, block_hash, prev_hash, proposer_id, timestamp_ms,
+                       tx_list_hash, state_hash, transaction_count,
                        proposal_json, block_json, certificate_json
                 FROM blocks
                 WHERE chain_id = ?
@@ -672,6 +673,15 @@ class NodeStorage:
                         str(row["certificate_json"])
                         if row["certificate_json"] is not None
                         else None
+                    ),
+                    timestamp_ms=(
+                        int(row["timestamp_ms"]) if row["timestamp_ms"] is not None else None
+                    ),
+                    proposer_id=(
+                        str(row["proposer_id"]) if row["proposer_id"] is not None else None
+                    ),
+                    tx_list_hash=(
+                        str(row["tx_list_hash"]) if row["tx_list_hash"] is not None else None
                     ),
                 )
                 if entry.height == 0:
