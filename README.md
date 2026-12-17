@@ -5,15 +5,15 @@ Xây dựng blockchain permissioned với bốn validator cố định (`node1..
 
 Đây là thiết kế **lấy cảm hứng từ PBFT (PBFT-inspired)**, không phải PBFT đầy đủ. Bản lõi dùng **leader cố định (`node1`)**; leader lỗi hoặc chia phiếu 2–2 sẽ làm hệ thống dừng tiến triển an toàn (`LEADER_UNAVAILABLE` / `STALLED`) để bảo toàn safety thay vì tự bầu leader mới hay hạ quorum. *Voting* ở đây là bỏ phiếu xác nhận block giữa các validator, không phải ứng dụng bầu cử người dùng.
 
-## Trạng thái hiện tại (W5)
+## Trạng thái hiện tại (W6 — đóng băng bản lõi & nghiệm thu)
 
-Trên `main` (từ commit `454877f`, đã tích hợp W1–W4 của lõi/đồng thuận/mạng-lưu trữ):
-- **Lõi blockchain (`src/core` — TV1):** canonical JSON, SHA-256, chữ ký Ed25519 tách miền, thực thi giao dịch tuần tự, mempool 1 giao dịch chờ/sender, sinh genesis/ví CLI và kiểm tra replay sổ cái (`verify_snapshot_integrity`).
-- **Đồng thuận (`src/consensus` — TV2):** máy trạng thái 11 trạng thái nội bộ (trong đó `GET /status` trả 10 trạng thái gồm `SYNCING`, `STALLED`, còn `SAFETY_HALT` trả HTTP `503 NODE_HALTED`), persist-before-send, chống duplicate, phát hiện equivocation độc lập thứ tự, phục hồi khóa/phiếu sau restart.
-- **Mạng, lưu trữ, API & vận hành (`src/network`, `src/storage`, `src/api`, `scripts/` — TV3):** 4 tiến trình HTTP thật (`8001–8004`), SQLite tách biệt từng node (`journal_mode=WAL`, `synchronous=FULL`), commit nguyên tử, đồng bộ tuần tự `BlockSyncManager`, kiểm tra toàn vẹn lúc khởi động (T26 → `SAFETY_HALT`), tiêm lỗi mạng opt-in (`FaultInjector`, mặc định tắt) và bộ script PowerShell tương thích cả **Windows PowerShell 5.1** lẫn **PowerShell 7 (`pwsh`)**.
-- **Giao diện (`frontend/` — TV4):** React 6 màn hình tách rõ trạng thái thật từ API và dữ liệu mẫu.
+Trên `main` (từ commit `4fb4547`, đã tích hợp đầy đủ W1–W5 của cả 4 thành viên):
+- **Lõi blockchain (`src/core` — TV1):** canonical JSON, SHA-256, chữ ký Ed25519 tách miền, thực thi giao dịch tuần tự, mempool 1 giao dịch chờ/sender, sinh genesis/ví CLI, workload tái lập và kiểm tra replay sổ cái (`verify_snapshot_integrity`).
+- **Đồng thuận (`src/consensus` — TV2):** máy trạng thái 11 trạng thái nội bộ (trong đó `GET /status` trả 10 trạng thái gồm `SYNCING`, `STALLED`, còn `SAFETY_HALT` trả HTTP `503 NODE_HALTED`), persist-before-send, chống duplicate, phát hiện equivocation độc lập thứ tự, phục hồi khóa/phiếu sau restart và đối chiếu 3 lớp message count.
+- **Mạng, lưu trữ, API & vận hành (`src/network`, `src/storage`, `src/api`, `scripts/` — TV3):** 4 tiến trình HTTP thật (`8001–8004`), SQLite tách biệt từng node (`journal_mode=WAL`, `synchronous=FULL`), commit nguyên tử, đồng bộ tuần tự `BlockSyncManager`, kiểm tra toàn vẹn lúc khởi động (T26 → `SAFETY_HALT`), tiêm lỗi mạng opt-in (`FaultInjector`, mặc định tắt), kiểm định vệ sinh release (`verify-release.py`) và bộ script PowerShell tương thích cả **Windows PowerShell 5.1** lẫn **PowerShell 7 (`pwsh`)**.
+- **Giao diện & thực nghiệm (`frontend/`, `experiments/` — TV4):** React 6 màn hình tách rõ trạng thái thật từ API và dữ liệu mẫu, ma trận 30/30 `T01–T30` Pass và bộ dữ liệu thực nghiệm W5 (`experiments/runs/w5-main/`, 27/27 lượt, 0 fork/0 divergence).
 
-Chi tiết kiến trúc triển khai, xử lý sự cố và nhật ký kiểm thử máy mới xem tại [Hướng dẫn triển khai & vận hành (docs/deployment.md)](docs/deployment.md) và [Chương báo cáo TV3 (docs/report/deployment.md)](docs/report/deployment.md).
+Chi tiết kiến trúc triển khai, checklist release, demo restart/sync và nhật ký kiểm thử máy mới xem tại [Hướng dẫn triển khai & vận hành (docs/deployment.md)](docs/deployment.md), [Kịch bản demo restart/sync & checklist release (docs/demo/w6-restart-sync-demo.md)](docs/demo/w6-restart-sync-demo.md) và [Chương báo cáo TV3 (docs/report/deployment.md)](docs/report/deployment.md).
 
 ## Cài đặt từ bản checkout sạch trên Windows
 
@@ -78,14 +78,18 @@ Chạy lại `scripts/status-nodes.ps1` để xác nhận cả 4 node cùng ch�
 
 File JSON xuất ra chỉ chứa thông tin công khai (OS, CPU, Python, PowerShell, phiên bản thư viện, commit Git, topology `config/nodes.json`, `genesis_hash`, trạng thái fault injection) — **không** ghi private key hay đường dẫn tuyệt đối của máy.
 
-### 5. Dừng an toàn 4 node
+### 5. Dừng an toàn 4 node (hoặc dừng riêng 1 follower khi demo)
 
 ```powershell
+# Dừng toàn bộ 4 node:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
+
+# Hoặc dừng riêng 1 follower (ví dụ node4 trong demo restart/sync):
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1 -NodeId node4
 ```
 
 - Script **tuyệt đối không** kill tiến trình ngoài repo (đối chiếu đủ PID, thời điểm khởi tạo theo UTC trong ngưỡng 2 giây, interpreter `.venv`, `--app-dir`, `--host`, `--port`). Nếu thiếu thông tin xác minh thì bỏ qua an toàn và giữ nguyên entry trong `.run/nodes.json`.
-- Lệnh dừng **không bao giờ** xóa `data/node*`, `keys/` hay `config/genesis.json`.
+- Lệnh dừng **không bao giờ** xóa `data/node*`, `keys/` hay `config/genesis.json`. Khi truyền `-NodeId`, các node còn lại được giữ nguyên trong `.run/nodes.json`.
 
 ### 6. Chạy đơn lẻ 1 node ở foreground (debug) hoặc Linux/macOS
 
@@ -128,12 +132,13 @@ npm run dev
 
 Mở URL Vite hiển thị. Dev proxy kết nối bốn API local `8001–8004`; frontend không lưu khóa validator. Xem thêm [frontend/README.md](frontend/README.md) và [docs/ui.md](docs/ui.md).
 
-## Kiểm thử và kiểm tra trước khi mở pull request
+## Kiểm thử và kiểm tra trước khi mở pull request / release
 
 ```powershell
-.\.venv\Scripts\python.exe -m ruff check src tests scripts
-.\.venv\Scripts\python.exe -m ruff format --check src tests scripts
+.\.venv\Scripts\python.exe -m ruff check src tests scripts experiments
+.\.venv\Scripts\python.exe -m ruff format --check src tests scripts experiments
 node scripts/verify-wire-v1.mjs
+.\.venv\Scripts\python.exe scripts/verify-release.py
 .\.venv\Scripts\python.exe -m pytest -q
 cd frontend
 npm run lint
@@ -141,10 +146,10 @@ npm test
 npm run build
 ```
 
-Chạy riêng bộ kiểm thử triển khai, đồng bộ & tiêm lỗi (TV3 W4/W5):
+Chạy riêng bộ kiểm thử triển khai, đồng bộ, tiêm lỗi & vệ sinh release (TV3 W4–W6):
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/test_process_scripts.py tests/test_deployment_ops.py tests/fault/test_tv3_w4_sync_and_faults.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_process_scripts.py tests/test_deployment_ops.py tests/test_release_readiness.py tests/fault/test_tv3_w4_sync_and_faults.py -v
 ```
 
 Chạy live smoke test 4 node thật (khi 4 node đang chạy trên `8001–8004`):
@@ -161,7 +166,8 @@ GitHub Actions chạy lint, format, toàn bộ `pytest` (kể cả kiểm thử 
 
 ## Tài liệu dự án
 
-- [Hướng dẫn triển khai & vận hành (TV3)](docs/deployment.md): cài máy mới, topology, log, xử lý `SAFETY_HALT`, fault opt-in và giới hạn chạy cùng máy.
+- [Hướng dẫn triển khai & vận hành (TV3)](docs/deployment.md): cài máy mới, topology, log, xử lý `SAFETY_HALT`, fault opt-in, checklist release và giới hạn chạy cùng máy.
+- [Demo W6 · Dừng follower, restart, đồng bộ catch-up & backup demo (TV3)](docs/demo/w6-restart-sync-demo.md).
 - [Chương báo cáo TV3 · Mạng, lưu trữ, triển khai và phục hồi](docs/report/deployment.md).
 - [Hướng dẫn chi tiết thư mục scripts/](scripts/README.md).
 - [Kế hoạch gốc](docs/ke-hoach.md): phạm vi, protocol đề xuất, 30 kịch bản test, phương pháp đo và tiến độ 6 tuần.

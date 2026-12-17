@@ -1,6 +1,6 @@
 # Hướng dẫn Triển khai và Vận hành Cụm 4 Node MiniVoting
 
-**Phụ trách:** TV3 (`@pvduc05`) · **Issue:** `#19` (`[TV3][W5]`) · **Nền mã nguồn đối chiếu:** `main` (`454877f` — đã tích hợp `#31`, `#38`, `#39`, `#40`, `#41`, `#44`).
+**Phụ trách:** TV3 (`@pvduc05`) · **Issues:** `#19` (`[TV3][W5]`), `#23` (`[TV3][W6]`) · **Nền mã nguồn đối chiếu:** `main` (`4fb4547` — đã tích hợp đủ W1–W5 của cả 4 thành viên: `#25`–`#47`).
 
 Tài liệu này là sổ tay vận hành chuẩn để bất kỳ thành viên hoặc người đánh giá nào có thể triển khai, kiểm chứng, khởi động lại, xử lý sự cố và chạy thử nghiệm workload/fault trên **một máy mới từ bản checkout sạch**, không phụ thuộc đường dẫn máy tác giả.
 
@@ -84,11 +84,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/status-nodes.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
 ```
 
-### Bước 5 · Chạy kiểm thử tự động & kiểm tra chất lượng
+### Bước 5 · Chạy kiểm thử tự động, kiểm định release & kiểm tra chất lượng
 ```powershell
-.\.venv\Scripts\python.exe -m ruff check src tests scripts
-.\.venv\Scripts\python.exe -m ruff format --check src tests scripts
+.\.venv\Scripts\python.exe -m ruff check src tests scripts experiments
+.\.venv\Scripts\python.exe -m ruff format --check src tests scripts experiments
 node scripts/verify-wire-v1.mjs
+.\.venv\Scripts\python.exe scripts/verify-release.py
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -106,6 +107,11 @@ Trước khi dừng bất kỳ PID nào trong `.run/nodes.json`, `Test-MiniVotin
 6. Khớp đầy đủ dòng lệnh `-m uvicorn src.api.app:app --app-dir "<workspace>" --host <host> --port <port>` (phân biệt nhiều bản checkout khác thư mục và từ chối mọi script Python khác dùng cùng `.venv`).
 
 Nếu bất kỳ kiểm tra nào thất bại: script **từ chối kill**, in cảnh báo lý do cụ thể (`START_TIME_MISMATCH`, `WORKSPACE_MISMATCH`, `CMDLINE_NOT_MINIVOTING_NODE`, v.v.) và **giữ lại entry chưa xác minh trong `.run/nodes.json`** để người vận hành tự kiểm tra.
+
+Để dừng riêng một follower trong lúc demo (ví dụ `node4`) mà vẫn giữ nguyên cơ chế xác minh 6 điều kiện và không đụng `node1..node3`:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1 -NodeId node4
+```
 
 ### 4.2. Đọc log khi gặp sự cố khởi động
 Mỗi lần chạy `start-all-nodes.ps1`, stdout/stderr của từng node được ghi riêng vào:
@@ -202,4 +208,30 @@ JSON sinh ra lưu đủ `git` (`commit_sha`, `short_sha`, `branch`, `dirty`), `e
   4. `collect-env-metadata.py --run-id w5-clean-checkout --seed 42`: xuất JSON sạch hợp lệ, `genesis.verified = true`, `fault_injection.enabled = false`, không lộ private key hay đường dẫn máy.
   5. `stop-all-nodes.ps1`: dừng **4/4 `[VERIFIED]`**, 0 bỏ qua, xóa sạch `.run/nodes.json`, bảo toàn nguyên vẹn 4 tệp `data/node*/ledger.sqlite` và 4 khóa `keys/node*.key`.
   6. Khởi động lại (`start-all-nodes.ps1` không `-InitGenesis`) → `status-nodes.ps1`: 4/4 node phục hồi `Height = 1`, `Ready = True`, cùng `TipHash` → dừng lần cuối **4/4 `[VERIFIED]`**.
-- **Xác nhận trên máy thành viên khác (đang phối hợp trên `#19`):** kết quả chạy lại trên máy thứ hai bởi thành viên khác trong nhóm sẽ được ghi nhận ngay khi review PR W5.
+- **Xác nhận trên máy thành viên khác (W5 `#19`):** TV1 (`@CaoDucDao`), TV2 (`@germnguyen`) và TV4 (`@DaoNgocDinh`) đều đã chạy kiểm chứng trực tiếp trên commit `12a697c`/`bbfda03` (11/11 `test_deployment_ops.py` + `test_process_scripts.py`, CI 2/2 xanh) trước khi hợp nhất PR `#45` (`5480079`).
+
+---
+
+## 9. Checklist đóng gói release (`v1.0-demo`) và kiểm chứng Checkout sạch W6 (`4fb4547`)
+
+Chi tiết kịch bản demo phần TV3 (`4:00–6:30`), phương án dự phòng offline và bảng kết quả thực chạy từng bước xem tại [`docs/demo/w6-restart-sync-demo.md`](demo/w6-restart-sync-demo.md).
+
+### 9.1. Cổng kiểm định vệ sinh release (`scripts/verify-release.py`)
+Trước khi đóng gói hoặc gắn tag release, chạy:
+```powershell
+.\.venv\Scripts\python.exe scripts/verify-release.py --output .run/release-check.json
+# Hoặc kiểm tra trên thư mục release đã giải nén (không có .git):
+.\.venv\Scripts\python.exe scripts/verify-release.py --root <thu-muc-release> --scan-tree
+```
+Công cụ trả mã thoát `0` khi và chỉ khi đạt đủ 5 cổng:
+1. `no_forbidden_release_artifacts`: không có `.key`, `.pem`, `.sqlite*`, `.db*`, `.env*`, `config/genesis.json`, `config/genesis.sha256`, `.run/`, `keys/`, `data/node*/`, `.venv/`, `node_modules/`.
+2. `cluster_config_hygiene`: `config/nodes.json` hợp lệ (`leader_id = "node1"`, `quorum = 3`, 4 cổng loopback phân biệt `8001–8004`, `data_dir` & `key_path` tương đối an toàn).
+3. `no_hardcoded_host_paths_or_private_keys`: không chứa đường dẫn máy tác giả hay khóa riêng trong tài liệu, cấu hình, script và metadata thực nghiệm.
+4. `gitignore_protection`: `.gitignore` bảo vệ đủ khóa riêng, DB, `.env`, `.run/`, `.venv/`, `node_modules/`, `config/genesis.*`.
+5. `required_release_deliverables`: đầy đủ tài liệu vận hành, demo, lockfile và bộ script chuẩn.
+
+### 9.2. Tóm tắt kiểm chứng Checkout sạch W6 (trên nền `main@4fb4547`)
+- **Kiểm định vệ sinh trên bản xuất sạch (`git archive 4fb4547` + TV3-W6):** `verify-release.py --scan-tree` đạt **PASS (5/5 cổng)**.
+- **Luồng demo trực tiếp 4 node từ checkout sạch:** `start-all-nodes.ps1 -InitGenesis` (4/4 `ONLINE`, `Height = 0`) → `tx1` chốt `Height = 1` trên 4/4 node → `stop-all-nodes.ps1 -NodeId node4` dừng **1/1 `node4 [VERIFIED]`** (giữ nguyên `node1..node3`) → `tx2` chốt `Height = 2` trên 3/4 node (`signers = [node1,node2,node3]`) → `run-node.ps1 -NodeId node4` tự đồng bộ catch-up đạt **4/4 `Height = 2`, `SYNCED`, khớp `tip_hash`, `state_hash` và số dư `alice=935/n2`, `bob=1065/n0`** → dừng sạch **3/3 `[VERIFIED]`**.
+- **Bộ kiểm thử tự động toàn repo:** `ruff` (`101 files`) đạt, `node scripts/verify-wire-v1.mjs` đạt, `pytest -q -rs` đạt **477 passed, 2 skipped (opt-in), 0 failed**, `frontend` `npm test` đạt **16/16 passed** (`npm run lint`/`build` kiểm đầy đủ trên CI).
+- **Quy tắc gắn tag `v1.0-demo`:** chỉ gắn và đẩy tag sau khi toàn bộ 4 PR W6 (`#21`–`#24`) đã hợp nhất vào `main` và cả 4 thành viên hoàn tất 2 lần tổng duyệt.

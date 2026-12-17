@@ -1,4 +1,8 @@
-﻿# Script dừng an toàn 4 validator nodes của MiniVoting
+﻿param(
+    [string[]]$NodeId = @()
+)
+
+# Script dừng an toàn 4 validator nodes (hoặc các node chọn lọc qua -NodeId) của MiniVoting
 # Đối chiếu đầy đủ PID + thời điểm tạo + interpreter chuẩn hóa + command line node + workspace/port.
 # Tuyệt đối không kill tiến trình không xác minh được và giữ lại entry chưa xác minh trong .run/nodes.json.
 $ErrorActionPreference = 'Stop'
@@ -12,9 +16,13 @@ if (-not (Test-Path -LiteralPath $pidsFile)) {
     exit 0
 }
 
-Write-Host "Đang xác minh và dừng các tiến trình MiniVoting..." -ForegroundColor Cyan
+if ($NodeId.Count -gt 0) {
+    Write-Host "Đang xác minh và dừng các node được chọn ($($NodeId -join ', '))..." -ForegroundColor Cyan
+} else {
+    Write-Host "Đang xác minh và dừng các tiến trình MiniVoting..." -ForegroundColor Cyan
+}
 
-$summary = Stop-MiniVotingNodes -PidsFile $pidsFile
+$summary = Stop-MiniVotingNodes -PidsFile $pidsFile -NodeIds $NodeId
 
 foreach ($item in $summary.Results) {
     switch ($item.Action) {
@@ -30,7 +38,14 @@ foreach ($item in $summary.Results) {
     }
 }
 
+foreach ($missingId in @($summary.UnmatchedNodeIds)) {
+    Write-Warning "Không tìm thấy entry cho '$missingId' trong .run/nodes.json."
+}
+
 Write-Host "`nTổng kết: Đã dừng $($summary.StoppedCount), đã thoát trước $($summary.AlreadyExitedCount), bỏ qua an toàn $($summary.SkippedCount)." -ForegroundColor Green
-if ($summary.RemainingCount -gt 0) {
-    Write-Warning "Còn $($summary.RemainingCount) entry chưa xác minh được giữ lại tại .run/nodes.json để kiểm tra thủ công."
+if ($summary.PreservedCount -gt 0) {
+    Write-Host "Giữ nguyên $($summary.PreservedCount) node còn lại đang chạy trong .run/nodes.json." -ForegroundColor Gray
+}
+if ($summary.SkippedCount -gt 0) {
+    Write-Warning "Còn $($summary.SkippedCount) entry chưa xác minh được giữ lại tại .run/nodes.json để kiểm tra thủ công."
 }
