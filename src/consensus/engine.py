@@ -134,6 +134,7 @@ class ConsensusEngine:
         self.retry_count = 0
         self._validated_execution: tuple[str, int, Any] | None = None
         self._event_seq = 0
+        self._timer_generation = 0
         self._events: list[VoteEventRecord] = []
         self._on_trace = on_trace
         self._trace_seq = 0
@@ -155,6 +156,12 @@ class ConsensusEngine:
 
     def start(self) -> None:
         """Load durable recovery state and initialize the active consensus round."""
+        if self.state == ConsensusState.SAFETY_HALT:
+            raise ConsensusError(
+                "NODE_HALTED",
+                "node is halted for safety investigation",
+                status_code=503,
+            )
         self.active_proposal = None
         self.locked_block_hash = None
         self.own_prepare_vote = None
@@ -1178,6 +1185,8 @@ class ConsensusEngine:
         """Handle monotonic timer expiration; stale tokens are safely ignored."""
         if token.height != self.target_height or token.view != VIEW_FIXED:
             return
+        if token.generation != 0 and token.generation != self._timer_generation:
+            return
         if self.state in (
             ConsensusState.DECIDED,
             ConsensusState.SAFETY_HALT,
@@ -1437,12 +1446,14 @@ class ConsensusEngine:
         return max(0.001, self.runtime.stalled_probe_interval_s + offset)
 
     def _schedule_timer(self, kind: str, delay_s: float) -> None:
+        self._timer_generation += 1
         token = TimerToken(
             height=self.target_height,
             view=VIEW_FIXED,
             kind=kind,  # type: ignore[arg-type]
             phase=self.get_phase(),
             attempt=self.retry_count,
+            generation=self._timer_generation,
         )
         self.transport.schedule_timer(delay_s, token)
 

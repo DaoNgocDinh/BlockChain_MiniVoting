@@ -60,6 +60,7 @@ def test_w6_consensus_demo_runner_proves_quorum_duplicates_and_leader_faults() -
     assert dup_demo["prepare_count_after_100_duplicates"] == 2
     assert dup_demo["equivocation_conflict_status"] == 409
     assert dup_demo["equivocation_conflict_code"] == "VOTE_CONFLICT"
+    assert dup_demo["equivocation_reverse_order_status"] == 409
     assert dup_demo["equivocation_persisted_nodes"] == ["node1", "node2"]
     assert "node4" not in dup_demo["honest_commit_signers"]
     assert len(dup_demo["honest_commit_signers"]) == 3
@@ -100,6 +101,7 @@ def test_w6_consensus_demo_runner_proves_quorum_duplicates_and_leader_faults() -
         "node4": 0,
     }
     assert split_demo["fork_count"] == 0
+    assert split_demo["unexpected_commits"] == 0
 
 
 def test_w6_consensus_demo_cli_writes_clean_json(tmp_path: Path) -> None:

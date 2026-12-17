@@ -32,13 +32,18 @@ JSON xuất ra (`.run/w6-consensus-demo.json`) có `"public_only": true` (không
 
 ### Bước A · Kiểm tra nền sạch và 2 phiếu chờ → 3 phiếu chốt (`1:00–3:00`)
 
-1. Khởi chạy 4 validator độc lập và kiểm tra sẵn sàng:
+1. Khởi tạo genesis + khóa mới (chỉ làm lần đầu cho mạng demo):
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-all-nodes.ps1 -InitGenesis
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/status-nodes.ps1
+   .\.venv\Scripts\python.exe scripts/generate-genesis.py
    ```
-2. **Minh họa 2 phiếu chờ (chỉ còn 2/4 node hoạt động — dưới quorum 3):**
-   - Tạm dừng `node3` và `node4` (hoặc chặn liên kết tới 2 node này trong cấu hình fault test), giữ `node1` và `node2` chạy.
+2. **Minh họa 2 phiếu chờ (chỉ bật 2/4 node `node1` và `node2` — dưới quorum 3):**
+   - Mở 2 cửa sổ terminal riêng chạy trực tiếp `node1` và `node2` (giữ `node3` và `node4` tắt để kiểm soát chính xác số node online):
+     ```powershell
+     # Terminal 1:
+     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-node.ps1 -NodeId node1
+     # Terminal 2:
+     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-node.ps1 -NodeId node2
+     ```
    - Ký và gửi giao dịch thật tới `node1`:
      ```powershell
      $bob = (.\.venv\Scripts\python.exe scripts/wallet.py address --key-file keys/wallets/bob.key | ConvertFrom-Json).address
@@ -50,14 +55,17 @@ JSON xuất ra (`.run/w6-consensus-demo.json`) có `"public_only": true` (không
      Invoke-RestMethod http://127.0.0.1:8001/status | ConvertTo-Json -Depth 4
      Invoke-RestMethod http://127.0.0.1:8001/consensus/1 | ConvertTo-Json -Depth 5
      ```
-   - **Điểm chỉ cho giảng viên:** `HTTP 202` chỉ là `accepted`; `prepare_count = 2` (`node1`, `node2`) `< quorum = 3`, `committed_height` vẫn là `0`, số dư `alice` trên `/accounts/{address}` không đổi, và trạng thái chuyển sang `STALLED` sau 5 fast retry (không tự hạ quorum xuống 2).
-3. **Minh họa 3 phiếu chốt (bật lại `node3`, giữ `node4` tắt để chứng minh đúng ngưỡng 3/4):**
-   - Khởi động lại cụm (`scripts/start-all-nodes.ps1` không `-InitGenesis`) hoặc khôi phục `node3`:
-   - `node3` tự tải/xác minh block và `Slow Probe` phát lại `PREPARE` cũ từ `own_votes` → đạt 3/4 `PREPARE` → ký `COMMIT` → đạt 3/4 `COMMIT` → `CommitCertificate` hợp lệ.
-   - Kiểm tra chứng nhận 3 chữ ký thật và đối chiếu log thô:
+   - **Điểm chỉ cho giảng viên:** `HTTP 202` chỉ là `accepted`; `prepare_count = 2` (`node1`, `node2`) `< quorum = 3`, `committed_height` vẫn là `0`, số dư `alice` trên `/accounts/{address}` không đổi, và sau 5 fast retry cả 2 node chuyển sang `STALLED` (không tự hạ quorum xuống 2).
+3. **Minh họa 3 phiếu chốt (bật thêm `node3`, giữ `node4` tắt để chứng minh đúng ngưỡng 3/4):**
+   - Mở Terminal 3 khởi chạy `node3`:
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-node.ps1 -NodeId node3
+     ```
+   - `Slow Probe` trên `node1` và `node2` tự phát lại phiếu `PREPARE` đã lưu trong `own_votes`; khi nhận phiếu `PREPARE`, `node3` kéo `GET /consensus/proposal`, tự thực thi kiểm tra block và ký phát phiếu `PREPARE` thứ 3 → cả 3 node (`node1..3`) đạt 3/4 `PREPARE` → ký `COMMIT` → đạt 3/4 `COMMIT` → `CommitCertificate` hợp lệ.
+   - Kiểm tra chứng nhận 3 chữ ký thật trên `GET /blocks/1` (lưu ý: `uvicorn` mặc định chỉ xuất `INFO` HTTP access + `WARNING`/`STALLED`; muốn đối chiếu chi tiết raw `INFO consensus_trace` và `consensus_dispatch`, dùng file JSON/logCapture từ `scripts/w6_consensus_demo.py`):
      ```powershell
      Invoke-RestMethod http://127.0.0.1:8001/blocks/1 | ConvertTo-Json -Depth 6
-     Get-Content .run/logs/node1.stderr.log -Tail 30
+     Invoke-RestMethod http://127.0.0.1:8001/metrics | ConvertTo-Json -Depth 5
      ```
 
 ### Bước B · Phiếu lặp, chữ ký giả và leader cố định lỗi (`8:00–9:00`)
@@ -67,12 +75,9 @@ JSON xuất ra (`.run/w6-consensus-demo.json`) có `"public_only": true` (không
    - 100 bản sao cùng phiếu chỉ tính 1 `sender_id`.
    - Double-sign từ `node4` kích hoạt `409 VOTE_CONFLICT`, ghi bảng `consensus_equivocations` và loại `node4` khỏi tập hợp lệ.
 2. **Leader cố định (`node1`) lỗi (`T19`) và chia phiếu 2–2 (`T16`):**
-   - Dừng riêng tiến trình `node1` (hoặc trình bày qua `test_t19_fixed_leader_offline_stalls_without_leader_election` / `scripts/w6_consensus_demo.py`).
-   - Chỉ rõ trên `GET http://127.0.0.1:8002/status`: `node2..4` chuyển `LEADER_UNAVAILABLE`, phát `REQ_PROPOSAL`, **không** tự bầu `node2` làm leader mới và **không** hạ quorum.
-   - Dừng toàn bộ cụm an toàn sau demo:
-     ```powershell
-     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
-     ```
+   - Nhấn `Ctrl+C` tại Terminal 1 để dừng riêng tiến trình `node1` (sau đó mở Terminal 4 chạy `scripts/run-node.ps1 -NodeId node4` nếu muốn thấy đủ 3 follower chờ leader, hoặc trình bày qua `test_t19_fixed_leader_offline_stalls_without_leader_election` / `scripts/w6_consensus_demo.py`).
+   - Chỉ rõ trên `GET http://127.0.0.1:8002/status`: các follower giữ trạng thái `LEADER_UNAVAILABLE`, phát `REQ_PROPOSAL`, **không** tự bầu `node2` làm leader mới và **không** hạ quorum.
+   - Dừng các node còn lại bằng `Ctrl+C` tại từng terminal (hoặc dùng `scripts/stop-all-nodes.ps1` nếu khởi chạy cụm qua `scripts/start-all-nodes.ps1`).
 
 ---
 

@@ -426,3 +426,50 @@ def test_sync_transitions_trace_and_rearm_aborted_round_timer() -> None:
         for ev in cluster._queue
     )
     assert [ev.state for ev in traces if ev.kind == "STATE"][-2:] == ["SYNCING", "PREPARING"]
+
+
+def test_start_preserves_safety_halt_once_halted() -> None:
+    from src.consensus.errors import ConsensusError
+
+    cluster = SimulationCluster(seed=508)
+    eng2 = cluster.engines["node2"]
+    cluster.start_all()
+
+    eng2.enter_safety_halt("CONFLICTING_FINALIZED")
+    with pytest.raises(ConsensusError) as exc_info:
+        eng2.start()
+    assert exc_info.value.code == "NODE_HALTED"
+    assert eng2.state == ConsensusState.SAFETY_HALT
+
+
+def test_rearm_active_timer_invalidates_stale_proposal_tokens() -> None:
+    cluster = SimulationCluster(seed=509)
+    eng2 = cluster.engines["node2"]
+    cluster.start_all()
+
+    initial_timers = [
+        ev.payload for ev in cluster._queue if ev.kind == "TIMER" and ev.dst == "node2"
+    ]
+    assert len(initial_timers) == 1
+    stale_token = initial_timers[0]
+
+    prior = eng2.enter_syncing(reason="BLOCK_SYNC")
+    eng2.exit_syncing(prior, reason="STORAGE_BUSY", rearm_timer=True)
+
+    rearmed_timers = [
+        ev.payload
+        for ev in cluster._queue
+        if ev.kind == "TIMER" and ev.dst == "node2" and ev.payload != stale_token
+    ]
+    assert len(rearmed_timers) == 1
+    fresh_token = rearmed_timers[0]
+
+    # Firing the pre-sync stale token must be ignored cleanly.
+    eng2.on_timer(stale_token)
+    assert eng2.state == ConsensusState.WAIT_PROPOSAL
+    assert eng2.get_message_counts()["out_req_proposal"] == 0
+
+    # Firing the re-armed token drives the round timeout normally.
+    eng2.on_timer(fresh_token)
+    assert eng2.state == ConsensusState.LEADER_UNAVAILABLE
+    assert eng2.get_message_counts()["out_req_proposal"] == 1

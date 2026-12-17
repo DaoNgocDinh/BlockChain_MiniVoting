@@ -64,11 +64,11 @@ def _flip_hex_byte(sig_hex: str) -> str:
 async def _run_quorum_wait_then_commit(seed: int) -> dict[str, Any]:
     runtime = ConsensusRuntimeConfig(
         proposal_timeout_s=0.5,
-        prepare_timeout_s=0.15,
-        commit_timeout_s=0.15,
-        stalled_probe_interval_s=0.3,
+        prepare_timeout_s=0.4,
+        commit_timeout_s=0.4,
+        stalled_probe_interval_s=0.5,
         stalled_probe_jitter_s=0.0,
-        max_fast_retries=3,
+        max_fast_retries=6,
     )
     capture, detach = _attach_log_capture("quorum_wait_then_commit")
     try:
@@ -528,8 +528,8 @@ async def _run_leader_equivocation_split(seed: int) -> dict[str, Any]:
                 "locked_hashes": locked_hashes,
                 "final_states": {nid: cluster.services[nid].engine.state.value for nid in NODE_IDS},
                 "committed_heights": committed_heights,
-                "fork_count": max(0, len(committed_hashes_h1) - 1)
-                + sum(1 for h in committed_heights.values() if h > 0),
+                "fork_count": max(0, len(committed_hashes_h1) - 1),
+                "unexpected_commits": sum(1 for h in committed_heights.values() if h > 0),
             }
         finally:
             await cluster.aclose()
@@ -597,7 +597,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[TV2-W6 Demo] leader_split={s['final_states']} "
             f"conflicts={s['conflict_status_codes']} "
-            f"heights={s['committed_heights']} forks={s['fork_count']}"
+            f"heights={s['committed_heights']} forks={s['fork_count']} "
+            f"unexpected_commits={s['unexpected_commits']}"
         )
     return 0
 
