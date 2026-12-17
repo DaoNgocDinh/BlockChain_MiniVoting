@@ -8,11 +8,12 @@ Thư mục này chứa các script PowerShell và Python phục vụ khởi tạ
 |---|---|---|---|
 | `scripts/generate-genesis.py` | Python | Sinh khóa Ed25519 thật cho 4 validator + ví demo (`alice`, `bob`, `carol`) trong `keys/` và tạo `config/genesis.json`, `config/genesis.sha256` | Không commit `keys/` (đã có trong `.gitignore`) |
 | `scripts/generate-dev-keys.py` | Python | Khởi tạo 4 thư mục `data/node1..4/` độc lập và placeholder khóa (W1) | Được thay thế bằng khóa thật khi chạy `generate-genesis.py` |
-| `scripts/run-node.ps1` | PowerShell | Khởi chạy 1 node ở foreground (`-NodeId node1..node4`, mặc định bật `MINIVOTING_LIVE_MODE=1`; hỗ trợ `-ScaffoldOnly`) | Kiểm tra sẵn `config/genesis.json` và khóa thật trước khi chạy |
-| `scripts/start-all-nodes.ps1` | PowerShell | Khởi chạy cùng lúc 4 node ở background (`MINIVOTING_LIVE_MODE=1`), lưu dấu vết tiến trình vào `.run/nodes.json`, chờ `/health` (`consensus_ready=true`) và đọc `/status` | Hỗ trợ `-InitGenesis` để tự gọi `generate-genesis.py` nếu chưa có; hỗ trợ `-ScaffoldOnly` cho kiểm tra W1 |
+| `scripts/run-node.ps1` | PowerShell | Khởi chạy 1 node ở foreground (`-NodeId node1..node4`, mặc định bật `MINIVOTING_LIVE_MODE=1`; hỗ trợ `-ScaffoldOnly` và `-FaultConfigPath` opt-in) | Kiểm tra sẵn `config/genesis.json` và khóa thật trước khi chạy; fault mặc định tắt |
+| `scripts/start-all-nodes.ps1` | PowerShell | Khởi chạy cùng lúc 4 node ở background (`MINIVOTING_LIVE_MODE=1`), kiểm tra cổng trống trước khi spawn, ghi log riêng `.run/logs/node*.{stdout,stderr}.log`, lưu dấu vết vào `.run/nodes.json`, chờ `/health` (`consensus_ready=true`) và đọc `/status` | Hỗ trợ `-InitGenesis`, `-ScaffoldOnly` và `-FaultConfigPath` (opt-in); không tự xóa DB/keys hay kill tiến trình ngoài repo |
 | `scripts/status-nodes.ps1` | PowerShell | Báo cáo trạng thái tiến trình (PID xác minh), `/health` và `/status` (`committed_height`, `consensus_state`, `sync_state`, `tip_hash`) của 4 node | Dùng theo dõi cụm node trực tiếp |
-| `scripts/stop-all-nodes.ps1` | PowerShell | Dừng an toàn 4 tiến trình node theo `.run/nodes.json` | **Đối chiếu đủ PID + thời điểm tạo + interpreter + command line (`uvicorn`, `--app-dir`, `--host`, `--port`)**; bỏ qua và giữ lại entry nếu không xác minh được |
-| `scripts/node-process-lib.ps1` | PowerShell | Thư viện xác minh quyền sở hữu tiến trình dùng chung cho `start`/`stop`/`status` | Hỗ trợ tiêm process double trong kiểm thử tự động |
+| `scripts/stop-all-nodes.ps1` | PowerShell | Dừng an toàn 4 tiến trình node theo `.run/nodes.json` | **Đối chiếu đủ PID + thời điểm tạo UTC (PS 5.1 & `pwsh` 7) + interpreter + command line (`uvicorn`, `--app-dir`, `--host`, `--port`)**; bỏ qua và giữ lại entry nếu không xác minh được |
+| `scripts/node-process-lib.ps1` | PowerShell | Thư viện xác minh quyền sở hữu tiến trình và chuẩn hóa thời gian UTC dùng chung cho `start`/`stop`/`status` | Hỗ trợ tiêm process double trong kiểm thử tự động |
+| `scripts/collect-env-metadata.py` | Python | Thu thập metadata môi trường, commit Git, gói thư viện, topology `config/nodes.json`, `genesis_hash` và cấu hình fault injection dạng JSON (`--run-id`, `--seed`, `--output`) | Không đọc/xuất private key và không lộ đường dẫn máy cục bộ |
 | `scripts/wallet.py` | Python | Ví CLI ký và gửi giao dịch Ed25519 thật tới bất kỳ node nào (`keygen`, `address`, `sign`, `send`) | Không in private key ra stdout |
 | `scripts/setup-github.ps1` | PowerShell | Thiết lập labels, milestones và protection rules trên GitHub | Dùng cho nhóm trưởng khi khởi tạo repo |
 
@@ -62,7 +63,12 @@ powershell -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
 - Khi khởi động lại từ DB đã có dữ liệu, `NodeRuntime` tự động replay toàn bộ chuỗi block đã commit từ genesis, đối chiếu `state_hash`, `CommitCertificate` (quorum 3/4) và chỉ mục `committed_transactions` trước khi mở bỏ phiếu; nếu phát hiện sai lệch cục bộ (T26), node chuyển ngay sang `SAFETY_HALT` (`503 NODE_HALTED`, không ký/vote mù, giữ `GET /metrics` trả `200`).
 - Lớp tiêm lỗi mạng (`src/network/faults.py` — drop, delay, duplicate, partition) **mặc định tắt hoàn toàn (`enabled=False`)** trong vận hành thường và chỉ kích hoạt tường minh trong kiểm thử/thực nghiệm fault (hoặc khi đặt biến môi trường opt-in `MINIVOTING_FAULT_CONFIG` có `"enabled": true`).
 
-## Chạy bộ kiểm thử đồng bộ, phục hồi và tiêm lỗi (W4 — Issue #15)
+## Chạy bộ kiểm thử đồng bộ, phục hồi, triển khai và tiêm lỗi (W4–W5)
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/fault/ -v
+.\.venv\Scripts\python.exe -m pytest tests/test_process_scripts.py tests/test_deployment_ops.py tests/fault/ -v
+```
+
+## Thu thập metadata môi trường và commit (W5 — Issue #19)
+```powershell
+.\.venv\Scripts\python.exe scripts/collect-env-metadata.py --run-id w5-local --seed 42 --output .run/env-metadata.json
 ```
