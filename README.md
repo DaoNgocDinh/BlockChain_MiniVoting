@@ -9,7 +9,7 @@ Xây dựng blockchain permissioned với bốn validator cố định (`node1..
 
 Trên `main` (từ commit `454877f`, đã tích hợp W1–W4 của lõi/đồng thuận/mạng-lưu trữ):
 - **Lõi blockchain (`src/core` — TV1):** canonical JSON, SHA-256, chữ ký Ed25519 tách miền, thực thi giao dịch tuần tự, mempool 1 giao dịch chờ/sender, sinh genesis/ví CLI và kiểm tra replay sổ cái (`verify_snapshot_integrity`).
-- **Đồng thuận (`src/consensus` — TV2):** máy trạng thái 11 trạng thái (gồm `SYNCING`, `STALLED`, `SAFETY_HALT`), persist-before-send, chống duplicate, phát hiện equivocation độc lập thứ tự, phục hồi khóa/phiếu sau restart.
+- **Đồng thuận (`src/consensus` — TV2):** máy trạng thái 11 trạng thái nội bộ (trong đó `GET /status` trả 10 trạng thái gồm `SYNCING`, `STALLED`, còn `SAFETY_HALT` trả HTTP `503 NODE_HALTED`), persist-before-send, chống duplicate, phát hiện equivocation độc lập thứ tự, phục hồi khóa/phiếu sau restart.
 - **Mạng, lưu trữ, API & vận hành (`src/network`, `src/storage`, `src/api`, `scripts/` — TV3):** 4 tiến trình HTTP thật (`8001–8004`), SQLite tách biệt từng node (`journal_mode=WAL`, `synchronous=FULL`), commit nguyên tử, đồng bộ tuần tự `BlockSyncManager`, kiểm tra toàn vẹn lúc khởi động (T26 → `SAFETY_HALT`), tiêm lỗi mạng opt-in (`FaultInjector`, mặc định tắt) và bộ script PowerShell tương thích cả **Windows PowerShell 5.1** lẫn **PowerShell 7 (`pwsh`)**.
 - **Giao diện (`frontend/` — TV4):** React 6 màn hình tách rõ trạng thái thật từ API và dữ liệu mẫu.
 

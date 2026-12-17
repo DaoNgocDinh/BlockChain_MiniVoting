@@ -40,7 +40,7 @@ Tầng mạng, lưu trữ và triển khai (`src/network/`, `src/storage/`, `src
  └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Cấu hình chuẩn [`config/nodes.json`](../config/nodes.json) định nghĩa danh sách tĩnh 4 validator (`node1..node4`), `leader_id = "node1"`, `quorum = 3` và bộ tham số timeout mặc định (`peer_request_timeout_s = 1.0`, `proposal_timeout_s = 5.0`, `prepare_timeout_s = 2.0`, `commit_timeout_s = 2.0`, `stalled_probe_interval_s = 10.0`, `stalled_probe_jitter_s = 2.0`).
+Cấu hình chuẩn [`config/nodes.json`](../config/nodes.json) định nghĩa topology tĩnh gồm `chain_id`, `leader_id = "node1"`, `quorum = 3` và 4 validator (`node1..node4`). Bộ tham số timeout mặc định (`peer_request_timeout_s = 1.0`, `proposal_timeout_s = 5.0`, `prepare_timeout_s = 2.0`, `commit_timeout_s = 2.0`, `stalled_probe_interval_s = 10.0`, `stalled_probe_jitter_s = 2.0`) được định nghĩa trong `RuntimeTimeouts` tại [`src/network/config.py`](../../src/network/config.py) và có thể ghi đè tùy chọn qua trường `"runtime"` trong JSON cấu hình hoặc biến môi trường `MINIVOTING_*_TIMEOUT_S`.
 
 ### 2.2. Thiết kế tầng API & HTTP Wire Guard (`src/api/`)
 
@@ -74,7 +74,7 @@ Schema v1 ([`src/storage/schema.py`](../../src/storage/schema.py)) gồm 10 bả
 - Mọi kết nối mở với `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 2000`.
 - `persist_prepare()` ghi `pending_proposals` + `height_locks` + `own_votes(PREPARE)` trong một transaction `BEGIN IMMEDIATE` **trước khi** broadcast `PREPARE`.
 - `persist_commit()` yêu cầu có sẵn `height_locks` và `own_votes(PREPARE)` khớp cùng `block_hash`, sau đó ghi `certificates(PREPARE)` + `own_votes(COMMIT)` nguyên tử **trước khi** broadcast `COMMIT`.
-- `apply_committed_block()` thực hiện trong **một transaction `BEGIN IMMEDIATE` duy nhất**: kiểm tra `DUPLICATE` / `CONFLICTING_FINALIZED` / `STALE_SNAPSHOT`, ghi `blocks`, `certificates(COMMIT)`, `committed_transactions`, cập nhật `accounts` và `node_metadata`, rồi dọn bảng vòng tạm (`pending_proposals`, `height_locks`, `own_votes`, `received_votes`) cho chiều cao vừa chốt. Listener cập nhật mempool (`_on_block_committed`) chỉ chạy **sau khi** SQLite đã `COMMIT` thành công.
+- `apply_committed_block()` thực hiện trong **một transaction `BEGIN IMMEDIATE` duy nhất**: kiểm tra `DUPLICATE` / `CONFLICTING_FINALIZED` / `STALE_SNAPSHOT`, ghi `blocks`, `certificates(COMMIT)`, `committed_transactions`, cập nhật `accounts` và `node_metadata`, rồi chỉ dọn `height_locks` và `pending_proposals` cho chiều cao vừa chốt (giữ lại `own_votes`, `received_votes` và `consensus_equivocations` để lưu vết kiểm toán lịch sử). Listener cập nhật mempool (`_on_block_committed`) chỉ chạy **sau khi** SQLite đã `COMMIT` thành công.
 - Phân tách rõ lỗi SQLite: `SQLITE_BUSY` → `StorageBusyError` (`503 STORAGE_BUSY`, `Retry-After: 2`, cho phép retry) khác với lỗi đĩa/hỏng nghiêm trọng → `StorageUnavailableError` (`503 NODE_HALTED`).
 
 ---
@@ -132,7 +132,7 @@ Môi trường chạy kiểm chứng nền trên `main` (`454877f` + W5): **Wind
 |---|---|---|---|
 | **T05** *(phối hợp TV1)* | Gửi lại giao dịch đã chốt / redelivery sau commit không áp dụng lần hai | `tests/integration/test_four_node_e2e.py`, `tests/fault/test_tv3_w4_sync_and_faults.py` | **Pass** (idempotent `200 already-known/committed` & `duplicate`) |
 | **T11** *(phối hợp TV2)* | 4 tiến trình thật ký 3 pha, tạo `CommitCertificate` 3/4, chốt tối đa 1 lần | `tests/integration/test_four_node_e2e.py`, `tests/integration/test_tv4_w3_live.py` | **Pass** (4/4 cùng `tip_hash` & `state_hash`) |
-| **T15** *(phối hợp TV2)* | Phiếu tới sớm / đảo thứ tự / trễ mạng được buffer có giới hạn và không chốt sớm | `tests/fault/test_tv3_w4_sync_and_faults.py`, `tests/test_storage_and_transport.py` | **Pass** |
+| **T15** *(phối hợp TV2)* | Phiếu tới sớm / đảo thứ tự / trễ mạng được buffer có giới hạn và không chốt sớm | `tests/fault/test_tv3_w4_sync_and_faults.py`, `tests/integration/test_storage_sqlite.py`, `tests/integration/test_network_transport.py`, `tests/simulation/test_consensus_simulation.py` | **Pass** |
 | **T18** | Tắt 1 follower (`node4` offline) → 3 validator còn lại đủ quorum 3/4 chốt block | `test_t18_one_follower_offline_quorum_three_of_four_commits` | **Pass** (`node1..3` chốt height 1, số dư khớp) |
 | **T19** | Tắt leader cố định (`node1`) → follower vào `LEADER_UNAVAILABLE`, không đổi leader hay hạ quorum | `test_t19_fixed_leader_offline_stalls_without_leader_election` | **Pass** (height giữ 0, không commit) |
 | **T20 (E4)** | Chia cắt mạng **2–2** (`{n1,n2}` vs `{n3,n4}`) → không bên nào chốt; nối lại → phục hồi và chốt | `test_t20_two_two_partition_blocks_commits_then_heals_and_commits` | **Pass** (0 commit khi chia cắt; 4/4 đồng nhất sau nối lại) |
