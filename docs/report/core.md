@@ -2,7 +2,7 @@
 
 - **Tác giả:** TV1 (`@CaoDucDao`)
 - **Review:** TV2 (`@germnguyen` — hash, validity, serialization); TV4 (`@DaoNgocDinh` — báo cáo & benchmark); TV3 (`@pvduc05` — persistence & recovery)
-- **Trạng thái:** Hoàn thiện bàn giao **TV1-W5 (`Closes #17`)**, đối chiếu mã nguồn W1–W4 đã hợp nhất trên `main` (`239c10e`: PR `#30`, `#36`, `#37`, `#39` của TV1 cùng `#34`, `#38`, `#40`, `#41`, `#46`) và bổ sung công cụ hỗ trợ workload/benchmark `src/core/workload.py` trên nhánh PR `#42`. Commit release cuối của toàn nhóm sẽ được chốt ở W6 (`#21`).
+- **Trạng thái:** Hoàn thiện nghiệm thu **TV1-W6 ([Issue `#21`](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues/21))**, đối chiếu mã nguồn đã hợp nhất trọn vẹn W1–W5 trên `main` (`4fb4547`: PR `#30`, `#36`, `#37`, `#39`, `#42` của TV1 cùng `#43`, `#45`, `#47` của toàn nhóm) và kịch bản demo thực chạy [w6-core-demo.md](../demo/w6-core-demo.md).
 
 ---
 
@@ -78,7 +78,7 @@ Khi thực thi một block gồm `k` giao dịch:
 | `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), giới hạn đọc HTTP 64 KiB, không lộ private key | `#36`, `#37` |
 | `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định theo kích thước `Block` thật (`build_block`), đối chiếu sau commit | `#37` |
 | `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, chuẩn hóa mọi sai lệch snapshot về `CORRUPTED_LEDGER` | `#39` |
-| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | PR `#42` (nhánh W5 `#17`) |
+| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | `#42` |
 
 ### 3.2. Ví dụ tái hiện công khai (Fixture & Ví CLI)
 - **Đối chiếu test vector công khai (`docs/fixtures/wire-v1.json`):** Genesis mẫu có `chain_id = "minivoting-wire-test-1"`, `genesis_hash = 73f1c186...c24d376`, giao dịch Alice (số dư 100) chuyển 20 coin với `nonce = 1` tạo `tx_id = 3fe169de...af529f3`, sau thực thi Alice còn `balance = 80, nonce = 1`, người nhận có `balance = 20, nonce = 0`, `state_hash = c3539664...462042a5`, `block_hash = 4aa84739...69eed930`. Bộ unit test đối chiếu khớp từng byte canonical và chữ ký Ed25519 của cả 4 domain.
@@ -109,7 +109,7 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 4. Bằng chứng kiểm thử
 
-Các kịch bản W1–W4 (`T01–T09`, `T14`, `T23`, `T26`) đã hợp nhất và đạt trên `main` (`239c10e`); phần `Workload W5` được kiểm chứng trên nhánh PR `#42`:
+Toàn bộ kịch bản phần lõi (`T01–T09`, `T14`, `T23`, `T26`, `Workload W5`) đã hợp nhất và chạy hồi quy đạt trên `main` (`4fb4547`): **171/171** test lõi TV1 (`3.33s`), **466 passed / 2 skipped** toàn repo (`52.16s`, 2 ca skip là opt-in `MINIVOTING_W3_TX_FILE` và `T28 --ui`), `ruff check` & `ruff format --check` (**99 files**) và `node scripts/verify-wire-v1.mjs` đều xanh. Bằng chứng chạy trực tiếp trên 4 node thật cho chuyển coin, chặn lỗi đầu vào và tamper `T26 → SAFETY_HALT` được ghi nhận chi tiết tại [w6-core-demo.md](../demo/w6-core-demo.md).
 
 | Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng |
 |---|---|---|
@@ -129,15 +129,29 @@ Các kịch bản W1–W4 (`T01–T09`, `T14`, `T23`, `T26`) đã hợp nhất v
 
 Lệnh tái hiện bộ kiểm thử phần lõi và phục hồi:
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/unit tests/fault/test_core_recovery_and_tamper.py tests/fault/test_core_sqlite_crash_and_corruption.py tests/fault/test_core_sqlite_process_crash.py tests/integration/test_core_mempool_and_committed_state.py -q
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_core_wire_fixture.py tests/unit/test_core_primitives.py tests/unit/test_core_signing.py tests/unit/test_core_execution.py tests/unit/test_core_mempool.py tests/unit/test_core_wallet_cli.py tests/unit/test_core_workload.py tests/fault/test_core_recovery_and_tamper.py tests/fault/test_core_sqlite_crash_and_corruption.py tests/fault/test_core_sqlite_process_crash.py tests/integration/test_core_mempool_and_committed_state.py -q
 node scripts/verify-wire-v1.mjs
 ```
 
 ---
 
-## 5. Giới hạn hiện tại
+## 5. Bảng đóng góp thực tế của TV1 (`@CaoDucDao`)
+
+| Mốc | Issue / PR | Phạm vi đóng góp chính | Bằng chứng kiểm thử & tài liệu |
+|---|---|---|---|
+| **W1** | `#1` / PR `#30` | Mô hình dữ liệu v1, `parse_strict_json`, canonical bytes, SHA-256, sinh genesis & kiểm khóa validator | `docs/data-model.md`, `test_core_wire_fixture.py`, `test_core_primitives.py` (`T01`) |
+| **W2** | `#5` / PR `#36` | Ký/xác minh Ed25519 tách miền, thực thi tuần tự `execute_block`/`validate_block`, ví CLI `scripts/wallet.py` | `test_core_signing.py`, `test_core_execution.py`, `test_core_wallet_cli.py` (`T02–T04`, `T06–T09`, `T14`) |
+| **W3** | `#9` / PR `#37` | `Mempool` chống trùng, chọn thứ tự xác định theo kích thước `Block` thật, tích hợp committed state | `test_core_mempool.py`, `test_core_mempool_and_committed_state.py` (`T05`, `T11`) |
+| **W4** | `#13` / PR `#39` | `replay_chain`, `verify_snapshot_integrity`, phát hiện local corruption (`CORRUPTED_LEDGER`) và crash SQLite | `test_core_recovery_and_tamper.py`, `test_core_sqlite_crash_and_corruption.py`, `test_core_sqlite_process_crash.py` (`T23`, `T26`) |
+| **W5** | `#17` / PR `#42` | Bộ sinh workload tái lập `src/core/workload.py`, `scripts/generate-workload.py`, phân loại lỗi benchmark và chương báo cáo `docs/report/core.md` | `test_core_workload.py`, `docs/report/core.md` |
+| **W6** | `#21` (nhánh W6) | Nghiệm thu core trên `main` (`4fb4547`), rà không còn lỗi chặn release, kịch bản + bằng chứng demo 4 node thật & vấn đáp, chốt chương báo cáo + bảng đóng góp | `docs/demo/w6-core-demo.md`, `docs/report/core.md` (171/171 core, 466/466 repo) |
+| **Review chéo** | PR `#27`, `#28`, `#29`, `#31`, `#33`, `#34`, `#35`, `#38`, `#41`, `#43`, `#45`, `#46`, `#47` | Rà hợp đồng wire v1, tích hợp consensus/storage/network/workload và báo cáo các thành viên TV2, TV3, TV4 | Lịch sử review trên GitHub repository |
+
+---
+
+## 6. Giới hạn hiện tại
 
 - Bản lõi không có phí giao dịch, không phát hành coin sau genesis, không hỗ trợ smart contract và không dùng Merkle proof (chỉ dùng `tx_list_hash` trên danh sách đầy đủ theo phạm vi môn học).
 - Mempool MVP giới hạn tối đa **1 giao dịch pending mỗi tài khoản** (chưa mở rộng hàng đợi future nonce), trong khi `execute_block` vẫn hỗ trợ đầy đủ nhiều giao dịch liên tiếp của cùng sender trong một block.
 - Thư viện chuẩn Python không có sẵn Ed25519 nên `src/core` sử dụng dependency trực tiếp `cryptography==50.0.2` (đã chốt trong `requirements-lock.txt`).
-- Các số liệu đo TPS/latency thực nghiệm nhiều tiến trình thuộc chương đánh giá [evaluation.md](evaluation.md) do TV4 chủ trì; phần đối chiếu commit release cuối và kịch bản tổng duyệt sẽ chốt ở W6 (`#21`).
+- Các số liệu đo TPS/latency thực nghiệm nhiều tiến trình thuộc chương đánh giá [evaluation.md](evaluation.md) do TV4 chủ trì; kết quả chạy demo chuyển coin và tamper trên 4 node tại commit nền release xem tại [w6-core-demo.md](../demo/w6-core-demo.md).
