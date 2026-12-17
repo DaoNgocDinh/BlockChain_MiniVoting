@@ -2,7 +2,7 @@
 
 - **Tác giả:** TV2 (`@germnguyen`)
 - **Review:** TV1 (`@CaoDucDao` — validity, hash, state execution); TV4 (`@DaoNgocDinh` — báo cáo, thực nghiệm & đối chiếu số liệu); TV3 (`@pvduc05` — persist-before-send & recovery)
-- **Trạng thái:** Hoàn thiện bàn giao **TV2-W5 (`[TV2][W5]` Phân tích consensus, message count và giới hạn)**, đối chiếu trực tiếp với mã nguồn `src/consensus/` trên `main` (`9fa5b2c`: PR `#25`, `#32`, `#34`, `#40`), bổ sung truy vết raw log + đối chiếu `GET /metrics` trong `experiments/consensus_analysis.py`. Commit release cuối sẽ được chốt ở W6 (`#22`).
+- **Trạng thái:** Hoàn thiện bàn giao **TV2-W5 (`#43`)** và phần nghiệm thu kỹ thuật **TV2-W6 (`[TV2][W6]` — Issue `#22`)**, đối chiếu trực tiếp với mã nguồn `main` (`4fb4547`, đã hợp nhất `#25`, `#32`, `#34`, `#40`, `#41`, `#42`, `#43`, `#45`, `#46`, `#47`) cùng bản gia cố `SAFETY_HALT`/`SYNCING` trace trên nhánh `feat/consensus-w6` và demo tái lập `scripts/w6_consensus_demo.py`. Tag release toàn nhóm (`v1.0-demo`) sẽ chỉ gắn sau khi hoàn tất báo cáo tổng hợp, slide, video dự phòng, kiểm tra máy sạch thứ hai và 2 lần tổng duyệt.
 
 ---
 
@@ -100,7 +100,7 @@ stateDiagram-v2
 | `src/consensus/types.py` | Định nghĩa 11 trạng thái `ConsensusState` (gồm `SAFETY_HALT`), `ConsensusChainContext`, `ConsensusRuntimeConfig`, `EquivocationEvidence`, `ProposalEquivocationEvidence`, `ConsensusTraceEvent`, và các Port (`ConsensusStoragePort`, `ConsensusTransportPort`) |
 | `src/consensus/_wire.py`, `verification.py` | `canonical_bytes`, `sha256_hex`, `context_signing_bytes`, `verify_proposal`, `verify_vote`, `build_certificate`, `verify_certificate` |
 | `src/consensus/votes.py` | `VoteSet` (tách `seen_votes`, `quorum_votes`, `equivocation_evidence` độc lập thứ tự `A→B` / `B→A`) và `EarlyVoteBuffer` (giới hạn 50 phiếu, tối đa 2 hash/(sender, phase)) |
-| `src/consensus/engine.py` | `ConsensusEngine`: máy trạng thái tuần tự, persist-before-send, fast-path `on_finalized`, timeout/retry/slow-probe, `ProposalEquivocationEvidence`, `_validate_recovery_state()`, và truy vết raw log `consensus_trace` + `get_message_counts()` |
+| `src/consensus/engine.py` | `ConsensusEngine`: máy trạng thái tuần tự, persist-before-send, fast-path `on_finalized`, timeout/retry/slow-probe, `ProposalEquivocationEvidence`, `_validate_recovery_state()`, `enter_safety_halt()` / `enter_syncing()` / `exit_syncing()` / `rearm_active_timer()`, và truy vết raw log `consensus_trace` + `get_message_counts()` |
 | `src/consensus/core_adapter.py`, `storage_adapter.py` | Chuyển đổi thuần `src/core` (`CoreBlockValidatorAdapter`, `build_v1_block`, `execute_v1_block`) và `SqliteConsensusStorageAdapter` ánh xạ lỗi SQLite (`STORAGE_BUSY` → 503, `NODE_HALTED` → 503) |
 | `src/consensus/network_adapter.py`, `ingress.py` | `AsyncConsensusTransportAdapter` (fan-out bất đồng bộ tới 3 peer, khử trùng `request_proposal`, log `consensus_dispatch` & `get_dispatch_counts()`) và `ConsensusPeerIngress` (`RLock`) |
 | `src/consensus/observation.py`, `service.py` | Dựng DTO `NodeStatus`, `RoundStatus`, `ConsensusView` và ghép `ConsensusNodeService` dùng chung cho runtime/tests |
@@ -165,11 +165,21 @@ Nhận xét đối chiếu từ số liệu thực tế:
 | `S7_leader_offline_stall` (`4107`) | `0, 0, 0, 0` | `0 / 0 / 0 / 0 / 0` *(6 `REQ_PROPOSAL` bị drop)* | `0` | `node2..4` giữ `LEADER_UNAVAILABLE`, không tự bầu leader |
 | `S8_leader_equivocation_split` (`4108`) | `0, 0, 0, 0` | `4 / 72 / 0 / 0 / 0` | `PREPARE: 20` | Cả 4 node khóa chéo 2–2 và vào `STALLED`, `COMMIT = 0`, 0 fork |
 
+### 4.4. Đối chiếu số liệu W5 trên cụm 4 tiến trình thật (`experiments/runs/w5-main/`)
+
+Bộ thực nghiệm chính thức `w5-main` của TV4 ([evaluation.md](evaluation.md), commit `7354c8d`, 27 lượt chạy trên 4 tiến trình Uvicorn + SQLite WAL, kiểm toán độc lập bởi `scripts/w5_report.py`) củng cố trực tiếp mô hình message count và cơ chế safety/liveness của `src/consensus/`:
+
+- **Gom lô (`b1` vs `b10` vs `b50`):** Ở `b1` (1 tx/block), mỗi giao dịch đều phải trả trọn 39 HTTP requests + 3 bước fsync SQLite (`persist_prepare`, `persist_commit`, `apply_committed_block`) nên nghẽn ở `1.92 TPS` (`267/360` unfinished). Tăng batch lên `b10`/`b50` đạt `9.17`/`9.00 TPS` (`commit_ratio = 1.0`) và giảm số vòng đồng thuận (`231` xuống `204 PROPOSE`), khớp nhận định tách overhead cố định của mỗi vòng đồng thuận ở Mục 4.1–4.3.
+- **Độ trễ mạng (`delay100` vs `delay300`):** Với `delay100`, hệ thống giữ `commit_ratio = 1.0` (`8.25 TPS`, ít vòng `PROPOSE` hơn vì nhiều giao dịch gom chung trong khi chờ). Khi lên `delay300`, `consensus_p95` (`2425 ms`) vượt ngưỡng `prepare_timeout_s = 1 s`, kích hoạt `12` lượt `PREPARE` retry trên 3 lượt và hạ thông lượng xuống `5.08 TPS` (`commit_ratio = 0.758`).
+- **Mất 1 follower & phân mảnh 3–1 (`offline`, `split31`):** Nhóm 3 validator có leader (`node1..3`) duy trì quorum 3/4 với thông lượng `9.25` / `9.42 TPS` (`commit_ratio = 1.0`), và sau khi `node4` nối lại thì đồng bộ tuần tự qua `BlockSyncManager` (trung vị `2.28 s` / `4.21 s`) với `0 fork / 0 state_divergence`.
+- **Phân mảnh 2–2 (`split22`):** Trong cửa sổ phân mảnh `17 s`, cả hai phía chỉ có `2` node (< quorum 3): ghi nhận `0` giao dịch chốt, `0` thông điệp `COMMIT`, `9` `PROPOSE` và `261` lượt `PREPARE` retry/probe. Sau khi nối lại mạng, Slow Probe giúp thoát `STALLED` để chốt block đầu tiên (`warmup + 1`) sau trung vị `970 ms` (và xả hết 120 tx trong `~6.0–8.5 s`), đạt `0 fork / 0 divergence`.
+- **Thông điệp lặp (`duplicate`):** Khi `node4` nhân đôi 100% gói `PREPARE` và `COMMIT` gửi ra (`1110` so với `924–927`), `VoteSet` khử trùng theo `sender_id` giữ `commit_ratio = 1.0` và `0 fork`, chỉ giảm nhẹ thông lượng từ `9.17` xuống `7.75 TPS` do chi phí HTTP/Ed25519 bổ sung.
+
 ---
 
-## 5. Bằng chứng kiểm thử (`T08`, `T10–T17`, `T19`, `T22`, `T29` & W5)
+## 5. Bằng chứng kiểm thử (`T08`, `T10–T17`, `T19`, `T22`, `T29`, W5 & W6)
 
-Toàn bộ các ca kiểm thử thuộc phạm vi TV2 đã có trên `main` (`9fa5b2c`) cùng bộ kiểm chứng trace/reconciliation W5:
+Toàn bộ các ca kiểm thử thuộc phạm vi TV2 đã có trên `main` (`4fb4547`) cùng bộ kiểm chứng trace/demo W5–W6:
 
 | Mã test | Nội dung kiểm chứng | Nguồn bằng chứng (file test thật) |
 |---|---|---|
@@ -186,11 +196,13 @@ Toàn bộ các ca kiểm thử thuộc phạm vi TV2 đã có trên `main` (`9f
 | **T22** | Crash sau `persist_prepare` / sau `persist_commit` trước broadcast → restart phát lại đúng byte/chữ ký cũ (`is_retry=True`); recovery bị tamper → `SAFETY_HALT` (`503 NODE_HALTED`) | `tests/simulation/test_consensus_simulation.py`, `tests/fault/test_consensus_leader_fault_and_recovery.py` |
 | **T29** | Barrier race đồng thời trên `ConsensusPeerIngress`, `ConsensusNodeService` và `SqliteConsensusStorageAdapter` → đúng 1 lock/own vote, bên thua nhận `409` | `tests/fault/test_consensus_race_and_reproducibility.py` |
 | **W5 Trace & Analysis** | Truy vết raw log (`consensus_trace`, `consensus_dispatch`), đếm `REQ_PROPOSAL` và đối chiếu khớp `GET /metrics` across `S1–S8` và `L1–L7` | `tests/unit/test_consensus_trace.py`, `tests/unit/test_consensus_analysis.py`, `experiments/consensus_analysis.py` |
+| **W6 Hardening & Demo** | Truy vết `on_vote` khi `SAFETY_HALT`, đồng bộ `enter_syncing`/`exit_syncing` khôi phục timer khi sync abort (`STORAGE_BUSY`), và demo tái lập chữ ký/log thật cho 2 phiếu chờ → 3 phiếu chốt, 100× duplicate, forged/equivocation, leader offline/split-vote | `tests/unit/test_consensus_trace.py`, `tests/integration/test_w6_consensus_demo.py`, `scripts/w6_consensus_demo.py`, [w6-consensus-demo.md](../demo/w6-consensus-demo.md) |
 
-Lệnh tái hiện toàn bộ phần đồng thuận và phân tích W5:
+Lệnh tái hiện toàn bộ phần đồng thuận, phân tích W5 và demo W6:
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/unit/test_consensus_trace.py tests/unit/test_consensus_analysis.py tests/simulation tests/fault/test_consensus_equivocation_and_split_vote.py tests/fault/test_consensus_leader_fault_and_recovery.py tests/fault/test_consensus_race_and_reproducibility.py tests/integration/test_consensus_three_phase_real.py -v
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_consensus_trace.py tests/unit/test_consensus_analysis.py tests/simulation tests/fault/test_consensus_equivocation_and_split_vote.py tests/fault/test_consensus_leader_fault_and_recovery.py tests/fault/test_consensus_race_and_reproducibility.py tests/integration/test_consensus_three_phase_real.py tests/integration/test_w6_consensus_demo.py -v
 .\.venv\Scripts\python.exe experiments/consensus_analysis.py
+.\.venv\Scripts\python.exe scripts/w6_consensus_demo.py --seed 6101
 ```
 
 ---
@@ -201,3 +213,22 @@ Lệnh tái hiện toàn bộ phần đồng thuận và phân tích W5:
 2. **Ngưỡng Byzantine ($f \le 1$):** Với $n = 4, q = 3$, nếu có $\ge 2$ validator đồng thời có hành vi Byzantine hoặc thông đồng ký hai giá trị khác nhau, giả định giao quorum bị phá vỡ; hệ thống chỉ bảo đảm BFT trong phạm vi $f \le 1$.
 3. **Phạm vi môi trường đo W5:** Thực nghiệm trong chương này chạy 4 node trên cùng một máy (in-process ASGI + SQLite WAL và `SimulationCluster`) nhằm tách bạch overhead giao thức và đối chiếu chính xác message count với log thô; chưa phản ánh độ trễ vật lý NIC/LAN nhiều máy.
 4. **Hướng mở rộng (W7–W8 nếu nâng cấp):** Nếu mở rộng đổi leader an toàn theo [kế hoạch mục 18](../ke-hoach.md#18-mở-rộng-đổi-leader-an-toàn), cần bổ sung giao thức `VIEW-CHANGE` / `NEW-VIEW` mang bằng chứng `PreparedCertificate` / lock cao nhất, lưu bền vững `view` trước khi gửi, và kiểm thử đối kháng leader mới Byzantine thay vì chỉ tăng chỉ số `leader_id` khi timeout.
+
+---
+
+## 7. Rà soát claim báo cáo, slide & cổng nghiệm thu TV2-W6
+
+### 7.1. Kết quả rà soát liên chương từ góc độ đồng thuận (TV2 Review)
+
+| Tài liệu / hạng mục | Phạm vi kiểm tra | Kết quả rà soát |
+|---|---|---|
+| [core.md](core.md) | Ranh giới mempool (`202` không sửa số dư), replay `state_hash`, khóa `view=0` & domain `TX`/`PROPOSE`/`PREPARE`/`COMMIT` | **Khớp mã nguồn** (`src/core` không tự xác nhận finality) |
+| [deployment.md](deployment.md) | Thứ tự khóa (`consensus.lock -> _tx_coord_lock -> mempool._lock`), persist-before-send, không tin longest chain khi sync, `SAFETY_HALT` không tự xóa DB | **Khớp mã nguồn** (`src/network/sync.py`, `src/storage/repository.py`) |
+| [dashboard.md](dashboard.md) | Phân biệt `accepted` vs `committed`, `STALLED` đọc từ node, 2 node có thể giữ 2 tập 3/4 signer hợp lệ khác nhau, không dùng chu kỳ polling làm latency | **Khớp đặc tả** (`frontend/src/App.jsx`, `observation.js`) |
+| [evaluation.md](evaluation.md) | Tách `committed_window` vs `final_committed`, phạm vi `split22` (`970* ms` block đầu vs `6.0–8.5 s` drain), phạm vi `E5` (`duplicate` vs `T13`/`T16`/`T17`), `0 fork` trong $n=4, f \le 1$ | **Khớp dữ liệu** (`experiments/runs/w5-main/`, `scripts/w5_report.py`) |
+
+### 7.2. Quy tắc bắt buộc cho Slide & Tổng duyệt W6
+
+- **Định vị đúng giao thức:** Ghi rõ **giao thức ba pha lấy cảm hứng từ PBFT (PBFT-inspired)** với **leader cố định (`node1`, `view = 0`)**; **không** gọi là PBFT đầy đủ và **không** trình bày là có tự động đổi leader (`VIEW-CHANGE`).
+- **Trình bày đúng giới hạn liveness & mô hình lỗi:** Nêu rõ hệ thống chịu được tối đa $f = 1$ follower lỗi dừng hoặc Byzantine khi `node1` hoạt động; nếu `node1` sập (`T19`), `node1` gửi 2 proposal chia phiếu 2–2 (`T16`), hoặc mạng chia 2–2 (`T20`), hệ thống dừng tiến triển an toàn (`LEADER_UNAVAILABLE`/`STALLED`) để giữ safety.
+- **Trạng thái cổng W6 toàn nhóm:** Phần kỹ thuật, demo tái lập và tài liệu vấn đáp của TV2 ([w6-consensus-demo.md](../demo/w6-consensus-demo.md)) đã sẵn sàng; các đầu việc ghép chương tổng hợp (`Chương 1, 2, 3, 6, Phụ lục` theo [outline.md](outline.md)), slide bảo vệ, video dự phòng, kiểm tra máy sạch thứ hai và 2 lần tổng duyệt tiếp tục phối hợp theo cổng nghiệm thu chung của nhóm (`TV4-W6`).

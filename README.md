@@ -170,6 +170,7 @@ GitHub Actions chạy lint, format, toàn bộ `pytest` (kể cả kiểm thử 
 - [Đặc tả đồng thuận (TV2)](docs/protocol.md) và [Máy trạng thái](docs/consensus-state-machine.md).
 - [Ma trận kiểm thử T01–T30](docs/test-matrix.md) và [Khung báo cáo](docs/report/outline.md).
 - [Chạy W4 với bốn node và kiểm tra dashboard](docs/demo/w4-regression.md).
+- [Demo đồng thuận W6 · quorum 3/4, phiếu lặp/giả, leader lỗi và vấn đáp (TV2)](docs/demo/w6-consensus-demo.md).
 - [Wireframe và checklist review W1](docs/ui.md), [Thiết lập bảo vệ main](docs/github-setup.md), [Issues](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues).
 - [Phân công](docs/phan-cong.md), [Backlog](docs/backlog.md), [Quy trình Git](CONTRIBUTING.md).
 
