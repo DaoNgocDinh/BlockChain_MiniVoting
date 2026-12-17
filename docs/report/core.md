@@ -1,8 +1,8 @@
 # Chương TV1 · Lõi blockchain
 
 - **Tác giả:** TV1 (`@CaoDucDao`)
-- **Review:** TV2 (`@germnguyen` — hash, validity, serialization); TV3 (`@pvduc05` — persistence & recovery interface)
-- **Trạng thái:** Hoàn thiện nội dung chính W5 (`Refs #17`), đối chiếu trực tiếp mã nguồn đã hợp nhất trên `main` (`9fa5b2c`: gồm PR `#30`, `#36`, `#37`, `#39` của TV1 cùng `#34`, `#38`, `#40` của nhóm). Mục benchmark/thực nghiệm và commit release cuối sẽ được cập nhật khi cả nhóm chốt W5/W6.
+- **Review:** TV2 (`@germnguyen` — hash, validity, serialization); TV4 (`@DaoNgocDinh` — báo cáo & benchmark); TV3 (`@pvduc05` — persistence & recovery)
+- **Trạng thái:** Hoàn thiện bàn giao **TV1-W5 (`Closes #17`)**, đối chiếu trực tiếp mã nguồn đã hợp nhất trên `main` (`9fa5b2c`: PR `#30`, `#36`, `#37`, `#39` của TV1) cùng công cụ hỗ trợ workload/benchmark `src/core/workload.py`. Commit release cuối của toàn nhóm sẽ được chốt ở W6 (`#21`).
 
 ---
 
@@ -78,6 +78,7 @@ Khi thực thi một block gồm `k` giao dịch:
 | `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), giới hạn đọc HTTP 64 KiB, không lộ private key | `#36`, `#37` |
 | `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định theo kích thước `Block` thật (`build_block`), đối chiếu sau commit | `#37` |
 | `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, chuẩn hóa mọi sai lệch snapshot về `CORRUPTED_LEDGER` | `#39` |
+| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | W5 (`#17`) |
 
 ### 3.2. Ví dụ tái hiện công khai (Fixture & Ví CLI)
 - **Đối chiếu test vector công khai (`docs/fixtures/wire-v1.json`):** Genesis mẫu có `chain_id = "minivoting-wire-test-1"`, `genesis_hash = 73f1c186...c24d376`, giao dịch Alice (số dư 100) chuyển 20 coin với `nonce = 1` tạo `tx_id = 3fe169de...af529f3`, sau thực thi Alice còn `balance = 80, nonce = 1`, người nhận có `balance = 20, nonce = 0`, `state_hash = c3539664...462042a5`, `block_hash = 4aa84739...69eed930`. Bộ unit test đối chiếu khớp từng byte canonical và chữ ký Ed25519 của cả 4 domain.
@@ -95,6 +96,14 @@ Khi thực thi một block gồm `k` giao dịch:
 - **Phát lại (Replay):** `nonce` phải khớp chính xác `current_nonce + 1`; `chain_id` và `protocol_version` nằm trong byte ký nên giao dịch không thể phát lại trên chain khác hoặc sau khi đã commit.
 - **Chi tiêu hai lần (Double Spend):** Trong mempool MVP, mỗi sender chỉ có tối đa 1 giao dịch chờ (`PENDING_CONFLICT`). Trong cùng 1 block có nhiều giao dịch của cùng sender, `execute_block` trừ số dư tuần tự sau từng giao dịch nên giao dịch thứ hai vượt số dư còn lại bị chặn (`INSUFFICIENT_FUNDS`).
 - **Hỏng dữ liệu cục bộ (Local Corruption — T26):** Khi khởi động, `verify_snapshot_integrity` phát lại chuỗi từ genesis qua `replay_chain`, kiểm tra tính duy nhất của `tx_id` xuyên suốt các block và so khớp `committed_height`, `tip_hash`, `state_hash`. Mọi sai lệch (ví dụ: DB bị sửa trừ tiền nhưng không có block tương ứng, hoặc sửa block lịch sử) đều trả `CORRUPTED_LEDGER` để node dừng ký thay vì bỏ phiếu mù.
+
+### 3.4. Hỗ trợ Benchmark và Phân biệt `invalid_input` với Lỗi Hệ Thống (W5)
+- `generate_valid_workload(..., count, seed)` tạo chuỗi giao dịch Ed25519 hợp lệ tái lập theo `seed` với số dư/nonce kiểm chứng tuần tự, đồng thời tính trước `expected_accounts` và `expected_state_hash` để đối chiếu sau thực nghiệm qua `verify_accounts_match_expected()`.
+- `generate_invalid_samples()` cung cấp 5 mẫu lỗi đầu vào có nhãn (`bad_signature`, `wrong_chain`, `nonce_gap`, `overspend`, `zero_amount`) và `classify_benchmark_outcome(http_status, error_code)` tách rõ 4 nhóm: `committed` (`200`), `accepted` (`202`), `invalid_input` (`400`/`409`/`413`/`415`/`422` mã lỗi nghiệp vụ) và `system_error` (`429`/`5xx`/timeout/lỗi mạng).
+- Xuất file JSON workload công khai (không chứa private key):
+  ```powershell
+  .\.venv\Scripts\python.exe scripts/generate-workload.py --count 20 --seed 42 --output data/workload-seed42.json
+  ```
 
 ---
 
@@ -116,6 +125,7 @@ Toàn bộ các kịch bản dưới đây đã hợp nhất và chạy đạt t
 | **T14 (phần core)** | Chữ ký không tái sử dụng chéo domain `TX`/`PROPOSE`/`PREPARE`/`COMMIT`, `height`, `chain_id` | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |
 | **T23** | Crash trước/giữa/sau giao dịch SQLite (gồm cả trigger rollback và tiến trình con dừng đột ngột bằng `os._exit` tại lệnh `UPDATE node_metadata`) | **Pass (PR `#39`):** `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
 | **T26** | Phát hiện sửa trực tiếp `node_metadata.state_hash`, `accounts.balance`, `blocks.block_json` hoặc xóa block lịch sử (`CORRUPTED_LEDGER`) | **Pass (PR `#39`):** `tests/fault/test_core_recovery_and_tamper.py`, `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
+| **Workload W5** | Sinh workload tái lập theo `seed`, khớp `expected_state_hash`, 5 mẫu invalid bị chặn đúng mã và phân biệt `invalid_input` vs `system_error` | **Pass (`#17`):** `tests/unit/test_core_workload.py` |
 
 Lệnh tái hiện bộ kiểm thử phần lõi và phục hồi:
 ```powershell
@@ -130,4 +140,4 @@ node scripts/verify-wire-v1.mjs
 - Bản lõi không có phí giao dịch, không phát hành coin sau genesis, không hỗ trợ smart contract và không dùng Merkle proof (chỉ dùng `tx_list_hash` trên danh sách đầy đủ theo phạm vi môn học).
 - Mempool MVP giới hạn tối đa **1 giao dịch pending mỗi tài khoản** (chưa mở rộng hàng đợi future nonce), trong khi `execute_block` vẫn hỗ trợ đầy đủ nhiều giao dịch liên tiếp của cùng sender trong một block.
 - Thư viện chuẩn Python không có sẵn Ed25519 nên `src/core` sử dụng dependency trực tiếp `cryptography==50.0.2` (đã chốt trong `requirements-lock.txt`).
-- Phần hỗ trợ tập giao dịch hợp lệ/không hợp lệ cho workload benchmark (W5, phối hợp TV4) và chốt commit release cuối (W6) sẽ được cập nhật thêm vào bảng bằng chứng sau khi chạy thực nghiệm toàn nhóm.
+- Các số liệu đo TPS/latency thực nghiệm nhiều tiến trình thuộc chương đánh giá [evaluation.md](evaluation.md) do TV4 chủ trì; phần đối chiếu commit release cuối và kịch bản tổng duyệt sẽ chốt ở W6 (`#21`).
