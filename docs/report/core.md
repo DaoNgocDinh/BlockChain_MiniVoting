@@ -78,7 +78,7 @@ Khi thực thi một block gồm `k` giao dịch:
 | `src/core/wallet_cli.py`, `scripts/wallet.py` | Ví CLI (`keygen`, `address`, `sign`, `send`), giới hạn đọc HTTP 64 KiB, không lộ private key | `#36`, `#37` |
 | `src/core/mempool.py` | `Mempool`, `AdmissionResult`, TTL 300s, chọn thứ tự xác định theo kích thước `Block` thật (`build_block`), đối chiếu sau commit | `#37` |
 | `src/core/recovery.py` | `replay_chain`, `verify_snapshot_integrity`, chuẩn hóa mọi sai lệch snapshot về `CORRUPTED_LEDGER` | `#39` |
-| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | W5 (`#17`) |
+| `src/core/workload.py`, `scripts/generate-workload.py` | Sinh workload hợp lệ tái lập theo `seed` + `expected_state_hash`, mẫu `invalid_samples` và `classify_benchmark_outcome()` phân biệt `invalid_input` với `system_error` | `#42` (W5 `#17`) |
 
 ### 3.2. Ví dụ tái hiện công khai (Fixture & Ví CLI)
 - **Đối chiếu test vector công khai (`docs/fixtures/wire-v1.json`):** Genesis mẫu có `chain_id = "minivoting-wire-test-1"`, `genesis_hash = 73f1c186...c24d376`, giao dịch Alice (số dư 100) chuyển 20 coin với `nonce = 1` tạo `tx_id = 3fe169de...af529f3`, sau thực thi Alice còn `balance = 80, nonce = 1`, người nhận có `balance = 20, nonce = 0`, `state_hash = c3539664...462042a5`, `block_hash = 4aa84739...69eed930`. Bộ unit test đối chiếu khớp từng byte canonical và chữ ký Ed25519 của cả 4 domain.
@@ -125,7 +125,7 @@ Toàn bộ các kịch bản dưới đây đã hợp nhất và chạy đạt t
 | **T14 (phần core)** | Chữ ký không tái sử dụng chéo domain `TX`/`PROPOSE`/`PREPARE`/`COMMIT`, `height`, `chain_id` | **Pass (PR `#36`):** `tests/unit/test_core_signing.py` |
 | **T23** | Crash trước/giữa/sau giao dịch SQLite (gồm cả trigger rollback và tiến trình con dừng đột ngột bằng `os._exit` tại lệnh `UPDATE node_metadata`) | **Pass (PR `#39`):** `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
 | **T26** | Phát hiện sửa trực tiếp `node_metadata.state_hash`, `accounts.balance`, `blocks.block_json` hoặc xóa block lịch sử (`CORRUPTED_LEDGER`) | **Pass (PR `#39`):** `tests/fault/test_core_recovery_and_tamper.py`, `tests/fault/test_core_sqlite_crash_and_corruption.py`, `tests/fault/test_core_sqlite_process_crash.py` |
-| **Workload W5** | Sinh workload tái lập theo `seed`, khớp `expected_state_hash`, 5 mẫu invalid bị chặn đúng mã và phân biệt `invalid_input` vs `system_error` | **Pass (`#17`):** `tests/unit/test_core_workload.py` |
+| **Workload W5** | Sinh workload tái lập theo `seed`, khớp `expected_state_hash`, 5 mẫu invalid bị chặn đúng mã và phân biệt `invalid_input` vs `system_error` | **Pass (PR `#42` / `#17`):** `tests/unit/test_core_workload.py` |
 
 Lệnh tái hiện bộ kiểm thử phần lõi và phục hồi:
 ```powershell

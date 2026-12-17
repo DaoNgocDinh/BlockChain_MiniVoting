@@ -70,8 +70,13 @@ def test_generate_invalid_samples_are_rejected_with_expected_codes(chain) -> Non
     [
         (200, None, "committed"),
         (202, None, "accepted"),
+        (400, "MALFORMED_JSON", "invalid_input"),
+        (415, "UNSUPPORTED_MEDIA_TYPE", "invalid_input"),
+        (415, "UNSUPPORTED_CONTENT_ENCODING", "invalid_input"),
         (422, "INVALID_SIGNATURE", "invalid_input"),
         (422, "INVALID_TRANSACTION", "invalid_input"),
+        (422, "INTEGER_OUT_OF_RANGE", "invalid_input"),
+        (409, "WRONG_CHAIN", "invalid_input"),
         (409, "NONCE_CONFLICT", "invalid_input"),
         (409, "INSUFFICIENT_FUNDS", "invalid_input"),
         (409, "PENDING_CONFLICT", "invalid_input"),
@@ -127,3 +132,21 @@ def test_generate_workload_cli_outputs_public_json_without_private_keys(tmp_path
     res = execute_block(LedgerSnapshot.genesis(ctx), payload["valid_transactions"], ctx)
     assert res.state_hash == payload["expected_final_state"]["state_hash"]
 
+
+def test_generate_workload_cli_returns_clean_error_when_genesis_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = _load_cli_module()
+    code = cli.main(
+        [
+            "--genesis",
+            str(tmp_path / "missing-genesis.json"),
+            "--wallets-dir",
+            str(tmp_path / "keys" / "wallets"),
+            "--output",
+            str(tmp_path / "out.json"),
+        ]
+    )
+    assert code == 2
+    err = json.loads(capsys.readouterr().err)
+    assert err["error"]["code"] == "IO_ERROR"

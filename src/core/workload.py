@@ -23,6 +23,7 @@ OutcomeCategory = Literal["committed", "accepted", "invalid_input", "system_erro
 
 _INVALID_INPUT_CODES: frozenset[str] = frozenset(
     {
+        "MALFORMED_JSON",
         "INVALID_REQUEST",
         "INVALID_TRANSACTION",
         "INVALID_SIGNATURE",
@@ -30,11 +31,18 @@ _INVALID_INPUT_CODES: frozenset[str] = frozenset(
         "INVALID_CERTIFICATE",
         "UNAUTHORIZED_VALIDATOR",
         "CONTEXT_MISMATCH",
+        "WRONG_CHAIN",
+        "UNSUPPORTED_VERSION",
+        "INTEGER_OUT_OF_RANGE",
+        "INVALID_INTEGER",
+        "INVALID_SCHEMA",
+        "INVALID_HEX",
         "NONCE_CONFLICT",
         "INSUFFICIENT_FUNDS",
         "PENDING_CONFLICT",
         "PAYLOAD_TOO_LARGE",
         "UNSUPPORTED_MEDIA_TYPE",
+        "UNSUPPORTED_CONTENT_ENCODING",
     }
 )
 
@@ -103,6 +111,9 @@ def generate_valid_workload(
 
     Tracks balances and consecutive nonces on a working copy of genesis state so
     every generated transaction is guaranteed valid when executed in sequence.
+    When submitting live over HTTP against the MVP mempool (1 pending tx/sender,
+    committed-snapshot balance check), wait for commit before sending the next
+    transaction from the same sender or a newly funded recipient.
     """
     check_positive_uint(count, "count")
     check_positive_uint(max_transfer, "max_transfer")
@@ -167,7 +178,12 @@ def generate_invalid_samples(
     genesis_record: Mapping[str, Any],
     wallet_private_keys: Mapping[str, str],
 ) -> tuple[InvalidSample, ...]:
-    """Generate labeled invalid transactions for benchmark error classification."""
+    """Generate labeled invalid transactions for benchmark error classification.
+
+    `expected_error_code` matches `execute_block()` core codes; over HTTP
+    `POST /transactions`, `WRONG_CHAIN` maps to `409 CONTEXT_MISMATCH` and
+    `INTEGER_OUT_OF_RANGE` (`amount=0`) is rejected as `422 INVALID_REQUEST`.
+    """
     context = ChainContext.from_genesis_record(genesis_record)
     snapshot = LedgerSnapshot.genesis(context)
     by_address = _wallet_map(wallet_private_keys)
@@ -219,7 +235,12 @@ def generate_invalid_samples(
 def verify_accounts_match_expected(
     observed_accounts: Sequence[Mapping[str, Any]], bundle: WorkloadBundle
 ) -> bool:
-    """Check whether observed committed accounts match the workload's expected state."""
+    """Check whether observed committed accounts match the workload's expected state.
+
+    Pass only the committed account set corresponding to `bundle.expected_accounts`
+    (do not include unseen addresses queried via `GET /accounts/{addr}` that were
+    never in genesis and never received funds, as those are absent from state_hash).
+    """
     normalized = sorted(
         (
             {
@@ -232,4 +253,3 @@ def verify_accounts_match_expected(
         key=lambda item: item["address"],
     )
     return compute_state_hash(normalized) == bundle.expected_state_hash
-
