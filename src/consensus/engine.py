@@ -8,6 +8,8 @@ buffering, order-independent equivocation evidence collection, and timer-driven 
 from __future__ import annotations
 
 import copy
+import json
+import logging
 import random
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -26,12 +28,15 @@ from src.consensus.types import (
     ConsensusRuntimeConfig,
     ConsensusState,
     ConsensusStoragePort,
+    ConsensusTraceEvent,
     ConsensusTransportPort,
     IngressResult,
     LedgerSnapshotView,
     Phase,
     ProposalEquivocationEvidence,
     TimerToken,
+    TraceDirection,
+    TraceKind,
     VoteEventOutcome,
     VoteEventRecord,
     VotePhase,
@@ -44,6 +49,8 @@ from src.consensus.verification import (
     verify_vote,
 )
 from src.consensus.votes import EarlyVoteBuffer, VoteSet
+
+logger = logging.getLogger(__name__)
 
 
 def validate_structural_block(
@@ -98,6 +105,7 @@ class ConsensusEngine:
         block_validator: BlockValidatorPort | None = None,
         runtime: ConsensusRuntimeConfig | None = None,
         probe_jitter_fn: Callable[[float], float] | None = None,
+        on_trace: Callable[[ConsensusTraceEvent], None] | None = None,
     ) -> None:
         if node_id not in context.validators:
             raise ConsensusError("UNAUTHORIZED_VALIDATOR", f"unknown local node_id {node_id!r}")
@@ -127,6 +135,22 @@ class ConsensusEngine:
         self._validated_execution: tuple[str, int, Any] | None = None
         self._event_seq = 0
         self._events: list[VoteEventRecord] = []
+        self._on_trace = on_trace
+        self._trace_seq = 0
+        self._message_counts: dict[str, int] = {
+            "out_propose": 0,
+            "out_prepare": 0,
+            "out_commit": 0,
+            "out_finalized": 0,
+            "out_req_proposal": 0,
+            "out_retry_propose": 0,
+            "out_retry_prepare": 0,
+            "out_retry_commit": 0,
+            "in_propose": 0,
+            "in_prepare": 0,
+            "in_commit": 0,
+            "in_finalized": 0,
+        }
         self.proposal_equivocations: dict[int, ProposalEquivocationEvidence] = {}
 
     def start(self) -> None:
@@ -155,6 +179,7 @@ class ConsensusEngine:
             if exc.code == "STORAGE_BUSY":
                 raise
             self.state = ConsensusState.SAFETY_HALT
+            self._emit_state_transition(ConsensusState.SAFETY_HALT, reason=exc.code)
             raise ConsensusError(
                 "NODE_HALTED",
                 f"corrupted recovery state: {exc.message}",
@@ -167,20 +192,32 @@ class ConsensusEngine:
                 self._init_vote_sets(pending["block_hash"])
                 assert self.commit_votes is not None
                 self.state = ConsensusState.COMMITTING
+                self._emit_state_transition(
+                    ConsensusState.COMMITTING,
+                    height=self.target_height,
+                    block_hash=pending["block_hash"],
+                    reason="recovery",
+                )
                 if self.own_prepare_vote is not None and self.prepare_votes is not None:
                     self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
                 self.commit_votes.add_vote(self.own_commit_vote, verify=False)
                 self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
-                self.transport.broadcast_vote(self.own_commit_vote, is_retry=True)
+                self._send_vote(self.own_commit_vote, is_retry=True)
                 return
             if self.own_prepare_vote is not None:
                 self.active_proposal = pending
                 self._init_vote_sets(pending["block_hash"])
                 assert self.prepare_votes is not None
                 self.state = ConsensusState.PREPARING
+                self._emit_state_transition(
+                    ConsensusState.PREPARING,
+                    height=self.target_height,
+                    block_hash=pending["block_hash"],
+                    reason="recovery",
+                )
                 self.prepare_votes.add_vote(self.own_prepare_vote, verify=False)
                 self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
-                self.transport.broadcast_vote(self.own_prepare_vote, is_retry=True)
+                self._send_vote(self.own_prepare_vote, is_retry=True)
                 return
 
             # Proposal was persisted without durable lock or own PREPARE (leader crashed
@@ -188,7 +225,7 @@ class ConsensusEngine:
             # so on_proposal validates and persists lock + own PREPARE.
             self.state = ConsensusState.WAIT_PROPOSAL
             if self.node_id == self.context.leader_id:
-                self.transport.broadcast_proposal(pending, is_retry=True)
+                self._send_proposal(pending, is_retry=True)
             self.on_proposal(pending, peer_id=self.context.leader_id)
             return
 
@@ -363,7 +400,7 @@ class ConsensusEngine:
                     "persisted proposal height/prev_hash does not match snapshot",
                     status_code=409,
                 )
-            self.transport.broadcast_proposal(persisted, is_retry=True)
+            self._send_proposal(persisted, is_retry=True)
             self.on_proposal(persisted, peer_id=self.node_id)
             return persisted
 
@@ -373,7 +410,7 @@ class ConsensusEngine:
             private_key_hex=self.private_key_hex,
         )
         persisted = self.storage.persist_leader_proposal(proposal, snap)
-        self.transport.broadcast_proposal(persisted)
+        self._send_proposal(persisted)
         self.on_proposal(persisted, peer_id=self.node_id)
         return persisted
 
@@ -382,14 +419,52 @@ class ConsensusEngine:
     ) -> IngressResult:
         """Process an incoming leader PROPOSE message."""
         if self.state == ConsensusState.SAFETY_HALT:
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                outcome="rejected",
+                reason="NODE_HALTED",
+            )
             raise ConsensusError("NODE_HALTED", "node is halted")
 
-        checked = verify_proposal(proposal, self.context)
+        try:
+            checked = verify_proposal(proposal, self.context)
+        except ConsensusError as exc:
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                outcome="rejected",
+                reason=exc.code,
+            )
+            raise
         height = checked["height"]
 
         if height < self.target_height:
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="ignored-stale",
+            )
             return IngressResult(outcome="ignored-stale", height=height, status_code=200)
         if height > self.target_height:
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="rejected",
+                reason="HEIGHT_AHEAD",
+            )
             raise ConsensusError(
                 "HEIGHT_AHEAD",
                 f"proposal height {height} is ahead of target_height {self.target_height}",
@@ -399,8 +474,27 @@ class ConsensusEngine:
         block_hash = checked["block_hash"]
         if self.active_proposal is not None:
             if self.active_proposal["block_hash"] == block_hash:
+                self._emit_trace(
+                    kind="PROPOSE",
+                    direction="IN",
+                    height=height,
+                    peer_id=peer_id,
+                    sender_id=checked["sender_id"],
+                    block_hash=block_hash,
+                    outcome="duplicate",
+                )
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
             self._record_proposal_conflict(height, checked)
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason="PROPOSAL_CONFLICT",
+            )
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 (
@@ -412,6 +506,16 @@ class ConsensusEngine:
 
         if self.locked_block_hash is not None and self.locked_block_hash != block_hash:
             self._record_proposal_conflict(height, checked)
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason="PROPOSAL_CONFLICT",
+            )
             raise ConsensusError(
                 "PROPOSAL_CONFLICT",
                 f"height {height} is durably locked to {self.locked_block_hash}",
@@ -423,12 +527,32 @@ class ConsensusEngine:
         snap = self.storage.load_snapshot()
         try:
             exec_res = self.block_validator(checked["block"], snap, self.context)
-        except ConsensusError:
+        except ConsensusError as exc:
             self.state = prev_state
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason=exc.code,
+            )
             raise
         except Exception as exc:
             self.state = prev_state
             code = getattr(exc, "code", "INVALID_BLOCK")
+            self._emit_trace(
+                kind="PROPOSE",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason=str(code),
+            )
             raise ConsensusError(code, str(exc), status_code=422) from exc
 
         if self.private_key_hex is None:
@@ -457,6 +581,20 @@ class ConsensusEngine:
         self._init_vote_sets(block_hash)
         self.retry_count = 0
         self.state = ConsensusState.PREPARING
+        self._emit_trace(
+            kind="PROPOSE",
+            direction="IN",
+            height=height,
+            peer_id=peer_id,
+            sender_id=checked["sender_id"],
+            block_hash=block_hash,
+            outcome="accepted",
+        )
+        self._emit_state_transition(
+            ConsensusState.PREPARING,
+            height=height,
+            block_hash=block_hash,
+        )
 
         assert self.prepare_votes is not None
         self.prepare_votes.add_vote(persisted_prepare, verify=False)
@@ -469,7 +607,7 @@ class ConsensusEngine:
             reason=None,
         )
         self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
-        self.transport.broadcast_vote(persisted_prepare)
+        self._send_vote(persisted_prepare)
 
         # Flush early PREPARE votes buffered before the proposal arrived.
         self._flush_early_buffer("PREPARE", expected_height=height, peer_id=peer_id)
@@ -519,12 +657,41 @@ class ConsensusEngine:
                 outcome="invalid",
                 reason=exc.code,
             )
+            self._emit_trace(
+                kind=raw_phase,
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                sender_id=claimed_sender,
+                block_hash=raw_hash if raw_hash and len(raw_hash) == 64 else None,
+                outcome="rejected",
+                reason=exc.code,
+            )
             raise
 
         height = checked["height"]
         if height < self.target_height:
+            self._emit_trace(
+                kind=checked["phase"],
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="ignored-stale",
+            )
             return IngressResult(outcome="ignored-stale", height=height, status_code=200)
         if height > self.target_height:
+            self._emit_trace(
+                kind=checked["phase"],
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="rejected",
+                reason="HEIGHT_AHEAD",
+            )
             raise ConsensusError(
                 "HEIGHT_AHEAD",
                 f"vote height {height} is ahead of target_height {self.target_height}",
@@ -544,6 +711,15 @@ class ConsensusEngine:
                     outcome="duplicate",
                     reason=None,
                 )
+                self._emit_trace(
+                    kind=phase,
+                    direction="IN",
+                    height=height,
+                    peer_id=peer_id,
+                    sender_id=checked["sender_id"],
+                    block_hash=checked["block_hash"],
+                    outcome="duplicate",
+                )
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
 
             self._record_event(
@@ -556,14 +732,27 @@ class ConsensusEngine:
                 if self.active_proposal is None
                 else "Waiting for PREPARE quorum",
             )
+            self._emit_trace(
+                kind=phase,
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="buffered",
+            )
             if self.active_proposal is None:
-                self.transport.request_proposal(height)
+                self._send_request_proposal(height)
             return IngressResult(outcome="buffered", height=height, status_code=202)
 
         return self._apply_verified_vote(checked, peer_id=peer_id)
 
     def _apply_verified_vote(
-        self, checked: dict[str, Any], *, peer_id: str | None = None
+        self,
+        checked: dict[str, Any],
+        *,
+        peer_id: str | None = None,
+        from_buffer: bool = False,
     ) -> IngressResult:
         height = checked["height"]
         phase: VotePhase = checked["phase"]
@@ -582,6 +771,17 @@ class ConsensusEngine:
                 outcome="equivocation",
                 reason="VOTE_CONFLICT",
             )
+            if not from_buffer:
+                self._emit_trace(
+                    kind=phase,
+                    direction="IN",
+                    height=height,
+                    peer_id=peer_id,
+                    sender_id=checked["sender_id"],
+                    block_hash=checked["block_hash"],
+                    outcome="equivocation",
+                    reason="VOTE_CONFLICT",
+                )
             raise ConsensusError(
                 "VOTE_CONFLICT",
                 f"equivocation detected for {checked['sender_id']} in {phase} at height {height}",
@@ -597,6 +797,16 @@ class ConsensusEngine:
                 outcome="duplicate",
                 reason=None,
             )
+            if not from_buffer:
+                self._emit_trace(
+                    kind=phase,
+                    direction="IN",
+                    height=height,
+                    peer_id=peer_id,
+                    sender_id=checked["sender_id"],
+                    block_hash=checked["block_hash"],
+                    outcome="duplicate",
+                )
             # If quorum was already reached earlier but storage failed transiently
             # (e.g. STORAGE_BUSY or STALE_SNAPSHOT), retry progression on duplicate vote.
             progressed = self._progress_quorums(peer_id=peer_id)
@@ -617,6 +827,17 @@ class ConsensusEngine:
             outcome="valid",
             reason=None if res.outcome == "valid" else "OTHER_BLOCK_HASH",
         )
+        if not from_buffer:
+            self._emit_trace(
+                kind=phase,
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=checked["sender_id"],
+                block_hash=checked["block_hash"],
+                outcome="accepted",
+                reason=None if res.outcome == "valid" else "OTHER_BLOCK_HASH",
+            )
 
         progressed = self._progress_quorums(peer_id=peer_id)
         if progressed is not None:
@@ -672,9 +893,19 @@ class ConsensusEngine:
 
         self.prepared_certificate = prepared_cert
         self.state = ConsensusState.PREPARED
+        self._emit_state_transition(
+            ConsensusState.PREPARED,
+            height=self.target_height,
+            block_hash=block_hash,
+        )
         self.retry_count = 0
         self.own_commit_vote = persisted_commit
         self.state = ConsensusState.COMMITTING
+        self._emit_state_transition(
+            ConsensusState.COMMITTING,
+            height=self.target_height,
+            block_hash=block_hash,
+        )
         assert self.commit_votes is not None
         self.commit_votes.add_vote(persisted_commit, verify=False)
         self._record_event(
@@ -686,7 +917,7 @@ class ConsensusEngine:
             reason=None,
         )
         self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
-        self.transport.broadcast_vote(persisted_commit)
+        self._send_vote(persisted_commit)
 
         # Only flush early COMMIT buffer AFTER own COMMIT is durably persisted.
         self._flush_early_buffer("COMMIT", expected_height=self.target_height, peer_id=peer_id)
@@ -705,7 +936,7 @@ class ConsensusEngine:
             if vote_set is None:
                 break
             try:
-                self._apply_verified_vote(buffered_vote, peer_id=peer_id)
+                self._apply_verified_vote(buffered_vote, peer_id=peer_id, from_buffer=True)
             except ConsensusError:
                 # Equivocation evidence and vote events are already persisted inside
                 # _apply_verified_vote; continue draining honest buffered votes.
@@ -716,25 +947,52 @@ class ConsensusEngine:
     ) -> IngressResult:
         """Verify and apply a FinalizedBlock (Proposal + CommitCertificate) fast-path."""
         if self.state == ConsensusState.SAFETY_HALT:
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                outcome="rejected",
+                reason="NODE_HALTED",
+            )
             raise ConsensusError("NODE_HALTED", "node is halted")
         if not isinstance(finalized, Mapping) or set(finalized.keys()) != {
             "proposal",
             "certificate",
         }:
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                outcome="rejected",
+                reason="INVALID_REQUEST",
+            )
             raise ConsensusError(
                 "INVALID_REQUEST", "FinalizedBlock must contain proposal and certificate"
             )
 
-        proposal = verify_proposal(finalized["proposal"], self.context)
-        height = proposal["height"]
-        block_hash = proposal["block_hash"]
-        cert = verify_certificate(
-            finalized["certificate"],
-            self.context,
-            height=height,
-            phase="COMMIT",
-            block_hash=block_hash,
-        )
+        try:
+            proposal = verify_proposal(finalized["proposal"], self.context)
+            height = proposal["height"]
+            block_hash = proposal["block_hash"]
+            cert = verify_certificate(
+                finalized["certificate"],
+                self.context,
+                height=height,
+                phase="COMMIT",
+                block_hash=block_hash,
+            )
+        except ConsensusError as exc:
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=self.target_height,
+                peer_id=peer_id,
+                outcome="rejected",
+                reason=exc.code,
+            )
+            raise
 
         snap = self.storage.load_snapshot()
         if height <= snap.committed_height:
@@ -742,8 +1000,33 @@ class ConsensusEngine:
             if existing is not None and existing["proposal"]["block_hash"] == block_hash:
                 if self.target_height <= snap.committed_height:
                     self._advance_to_next_height()
+                self._emit_trace(
+                    kind="FINALIZED",
+                    direction="IN",
+                    height=height,
+                    peer_id=peer_id,
+                    sender_id=proposal["sender_id"],
+                    block_hash=block_hash,
+                    outcome="duplicate",
+                )
                 return IngressResult(outcome="duplicate", height=height, status_code=200)
             self.state = ConsensusState.SAFETY_HALT
+            self._emit_state_transition(
+                ConsensusState.SAFETY_HALT,
+                height=height,
+                block_hash=block_hash,
+                reason="CONFLICTING_FINALIZED",
+            )
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=proposal["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason="NODE_HALTED",
+            )
             raise ConsensusError(
                 "NODE_HALTED",
                 f"conflicting valid FinalizedBlock at already-committed height {height}",
@@ -751,6 +1034,15 @@ class ConsensusEngine:
             )
 
         if height > snap.target_height:
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=proposal["sender_id"],
+                block_hash=block_hash,
+                outcome="sync-required",
+            )
             return IngressResult(
                 outcome="sync-required",
                 height=height,
@@ -760,13 +1052,43 @@ class ConsensusEngine:
 
         try:
             exec_res = self.block_validator(proposal["block"], snap, self.context)
-        except ConsensusError:
+        except ConsensusError as exc:
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=proposal["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason=exc.code,
+            )
             raise
         except Exception as exc:
             code = getattr(exc, "code", "INVALID_BLOCK")
+            self._emit_trace(
+                kind="FINALIZED",
+                direction="IN",
+                height=height,
+                peer_id=peer_id,
+                sender_id=proposal["sender_id"],
+                block_hash=block_hash,
+                outcome="rejected",
+                reason=str(code),
+            )
             raise ConsensusError(code, str(exc), status_code=422) from exc
 
-        return self._finalize_round(proposal, cert, base_snap=snap, execution_result=exec_res)
+        res = self._finalize_round(proposal, cert, base_snap=snap, execution_result=exec_res)
+        self._emit_trace(
+            kind="FINALIZED",
+            direction="IN",
+            height=height,
+            peer_id=peer_id,
+            sender_id=proposal["sender_id"],
+            block_hash=block_hash,
+            outcome=res.outcome,
+        )
+        return res
 
     def _finalize_round(
         self,
@@ -817,6 +1139,12 @@ class ConsensusEngine:
             )
         if apply_status == "CONFLICTING_FINALIZED":
             self.state = ConsensusState.SAFETY_HALT
+            self._emit_state_transition(
+                ConsensusState.SAFETY_HALT,
+                height=height,
+                block_hash=block_hash,
+                reason="CONFLICTING_FINALIZED",
+            )
             raise ConsensusError(
                 "NODE_HALTED", f"conflicting finalized block at height {height}", status_code=503
             )
@@ -827,8 +1155,13 @@ class ConsensusEngine:
 
         prepared_cert = self.prepared_certificate
         self.state = ConsensusState.DECIDED
+        self._emit_state_transition(
+            ConsensusState.DECIDED,
+            height=height,
+            block_hash=block_hash,
+        )
         self._advance_to_next_height()
-        self.transport.broadcast_finalized(finalized)
+        self._send_finalized(finalized)
         return IngressResult(
             outcome="applied",
             height=height,
@@ -852,8 +1185,15 @@ class ConsensusEngine:
             if self.state in (ConsensusState.WAIT_PROPOSAL, ConsensusState.LEADER_UNAVAILABLE) and (
                 self.active_proposal is None
             ):
+                prev = self.state
                 self.state = ConsensusState.LEADER_UNAVAILABLE
-                self.transport.request_proposal(self.target_height)
+                if prev != ConsensusState.LEADER_UNAVAILABLE:
+                    self._emit_state_transition(
+                        ConsensusState.LEADER_UNAVAILABLE,
+                        height=self.target_height,
+                        reason="PROPOSAL_TIMEOUT",
+                    )
+                self._send_request_proposal(self.target_height)
                 self._schedule_timer("PROPOSAL", self.runtime.proposal_timeout_s)
             return
 
@@ -871,10 +1211,16 @@ class ConsensusEngine:
                 self.retry_count += 1
                 own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
                 if own_prepare is not None:
-                    self.transport.broadcast_vote(own_prepare, is_retry=True)
+                    self._send_vote(own_prepare, is_retry=True)
                 self._schedule_timer("PREPARE", self.runtime.prepare_timeout_s)
             else:
                 self.state = ConsensusState.STALLED
+                self._emit_state_transition(
+                    ConsensusState.STALLED,
+                    height=self.target_height,
+                    block_hash=self.locked_block_hash,
+                    reason="PREPARE_RETRIES_EXHAUSTED",
+                )
                 self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
             return
 
@@ -892,10 +1238,16 @@ class ConsensusEngine:
                 self.retry_count += 1
                 own_commit = self.storage.get_own_signed_vote(self.target_height, "COMMIT")
                 if own_commit is not None:
-                    self.transport.broadcast_vote(own_commit, is_retry=True)
+                    self._send_vote(own_commit, is_retry=True)
                 self._schedule_timer("COMMIT", self.runtime.commit_timeout_s)
             else:
                 self.state = ConsensusState.STALLED
+                self._emit_state_transition(
+                    ConsensusState.STALLED,
+                    height=self.target_height,
+                    block_hash=self.locked_block_hash,
+                    reason="COMMIT_RETRIES_EXHAUSTED",
+                )
                 self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
             return
 
@@ -910,12 +1262,12 @@ class ConsensusEngine:
             # Dual-vote retransmission: emit both saved PREPARE and COMMIT so lagging peers recover.
             own_prepare = self.storage.get_own_signed_vote(self.target_height, "PREPARE")
             if own_prepare is not None:
-                self.transport.broadcast_vote(own_prepare, is_retry=True)
+                self._send_vote(own_prepare, is_retry=True)
             own_commit = self.storage.get_own_signed_vote(self.target_height, "COMMIT")
             if own_commit is not None:
-                self.transport.broadcast_vote(own_commit, is_retry=True)
+                self._send_vote(own_commit, is_retry=True)
             if self.active_proposal is None:
-                self.transport.request_proposal(self.target_height)
+                self._send_request_proposal(self.target_height)
             self._schedule_timer("STALLED_PROBE", self._next_stalled_probe_delay_s())
 
     def get_phase(self) -> Phase | None:
@@ -939,6 +1291,13 @@ class ConsensusEngine:
 
     def get_events(self) -> list[VoteEventRecord]:
         return list(self._events)
+
+    def set_trace_callback(self, on_trace: Callable[[ConsensusTraceEvent], None] | None) -> None:
+        self._on_trace = on_trace
+
+    def get_message_counts(self) -> dict[str, int]:
+        """Return cumulative engine-level message counts across heights for reconciliation."""
+        return dict(self._message_counts)
 
     def get_proposal_equivocations(self) -> dict[int, ProposalEquivocationEvidence]:
         return dict(self.proposal_equivocations)
@@ -1033,3 +1392,123 @@ class ConsensusEngine:
         self._events.append(event)
         if len(self._events) > self.runtime.max_events:
             self._events = self._events[-self.runtime.max_events :]
+
+    def _emit_trace(
+        self,
+        *,
+        kind: TraceKind,
+        direction: TraceDirection,
+        height: int,
+        peer_id: str | None = None,
+        sender_id: str | None = None,
+        block_hash: str | None = None,
+        is_retry: bool = False,
+        outcome: str | None = None,
+        state: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        if direction == "OUT":
+            key = f"out_{kind.lower()}"
+            if key in self._message_counts:
+                self._message_counts[key] += 1
+            if is_retry:
+                retry_key = f"out_retry_{kind.lower()}"
+                if retry_key in self._message_counts:
+                    self._message_counts[retry_key] += 1
+        elif direction == "IN":
+            key = f"in_{kind.lower()}"
+            if key in self._message_counts:
+                self._message_counts[key] += 1
+
+        self._trace_seq += 1
+        event = ConsensusTraceEvent(
+            seq=self._trace_seq,
+            monotonic_s=self.clock.monotonic_s(),
+            observed_at_ms=self.clock.now_ms(),
+            node_id=self.node_id,
+            height=height,
+            kind=kind,
+            direction=direction,
+            peer_id=peer_id,
+            sender_id=sender_id,
+            block_hash=block_hash,
+            is_retry=is_retry,
+            outcome=outcome,
+            state=state,
+            reason=reason,
+        )
+        logger.info(
+            "consensus_trace %s",
+            json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":")),
+        )
+        if self._on_trace is not None:
+            try:
+                self._on_trace(event)
+            except Exception as exc:
+                logger.warning(
+                    "Consensus trace callback failed node=%s seq=%s kind=%s err=%s",
+                    self.node_id,
+                    event.seq,
+                    event.kind,
+                    exc,
+                )
+
+    def _emit_state_transition(
+        self,
+        new_state: ConsensusState,
+        *,
+        height: int | None = None,
+        block_hash: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        self._emit_trace(
+            kind="STATE",
+            direction="INTERNAL",
+            height=self.target_height if height is None else height,
+            block_hash=block_hash,
+            state=new_state.value,
+            reason=reason,
+        )
+
+    def _send_proposal(self, proposal: dict[str, Any], *, is_retry: bool = False) -> None:
+        self.transport.broadcast_proposal(proposal, is_retry=is_retry)
+        self._emit_trace(
+            kind="PROPOSE",
+            direction="OUT",
+            height=int(proposal["height"]),
+            sender_id=str(proposal["sender_id"]),
+            block_hash=str(proposal["block_hash"]),
+            is_retry=is_retry,
+        )
+
+    def _send_vote(self, vote: dict[str, Any], *, is_retry: bool = False) -> None:
+        self.transport.broadcast_vote(vote, is_retry=is_retry)
+        self._emit_trace(
+            kind=str(vote["phase"]),  # type: ignore[arg-type]
+            direction="OUT",
+            height=int(vote["height"]),
+            sender_id=str(vote["sender_id"]),
+            block_hash=str(vote["block_hash"]),
+            is_retry=is_retry,
+        )
+
+    def _send_finalized(self, finalized: dict[str, Any]) -> None:
+        self.transport.broadcast_finalized(finalized)
+        prop = finalized["proposal"]
+        self._emit_trace(
+            kind="FINALIZED",
+            direction="OUT",
+            height=int(prop["height"]),
+            sender_id=str(prop["sender_id"]),
+            block_hash=str(prop["block_hash"]),
+        )
+
+    def _send_request_proposal(self, height: int) -> None:
+        self.transport.request_proposal(height)
+        self._emit_trace(
+            kind="REQ_PROPOSAL",
+            direction="OUT",
+            height=height,
+            peer_id=self.context.leader_id,
+            sender_id=self.node_id,
+        )

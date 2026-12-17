@@ -22,6 +22,8 @@ from src.consensus.errors import ConsensusError
 
 Phase = Literal["PROPOSE", "PREPARE", "COMMIT"]
 VotePhase = Literal["PREPARE", "COMMIT"]
+TraceKind = Literal["PROPOSE", "PREPARE", "COMMIT", "FINALIZED", "REQ_PROPOSAL", "STATE"]
+TraceDirection = Literal["OUT", "IN", "INTERNAL"]
 TimerKind = Literal["PROPOSAL", "PREPARE", "COMMIT", "STALLED_PROBE"]
 IngressOutcome = Literal[
     "accepted",
@@ -193,6 +195,44 @@ class VoteEventRecord:
     block_hash: str | None
     outcome: VoteEventOutcome
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ConsensusTraceEvent:
+    """Structured raw log record across heights for message-count & timeline reconciliation."""
+
+    seq: int
+    monotonic_s: float
+    observed_at_ms: int
+    node_id: str
+    height: int
+    kind: TraceKind
+    direction: TraceDirection
+    peer_id: str | None = None
+    sender_id: str | None = None
+    block_hash: str | None = None
+    is_retry: bool = False
+    outcome: str | None = None
+    state: str | None = None
+    reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "monotonic_s": self.monotonic_s,
+            "observed_at_ms": self.observed_at_ms,
+            "node_id": self.node_id,
+            "height": self.height,
+            "kind": self.kind,
+            "direction": self.direction,
+            "peer_id": self.peer_id,
+            "sender_id": self.sender_id,
+            "block_hash": self.block_hash,
+            "is_retry": self.is_retry,
+            "outcome": self.outcome,
+            "state": self.state,
+            "reason": self.reason,
+        }
 
 
 @dataclass(frozen=True)

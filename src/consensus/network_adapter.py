@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Coroutine, Mapping
 from typing import Any
@@ -43,6 +44,20 @@ class AsyncConsensusTransportAdapter:
         self._timers: set[asyncio.TimerHandle] = set()
         self._inflight_proposal_heights: set[int] = set()
         self._closed = False
+        self._dispatch_counts: dict[str, int] = {
+            "propose": 0,
+            "prepare": 0,
+            "commit": 0,
+            "finalized": 0,
+            "req_proposal": 0,
+            "retry_propose": 0,
+            "retry_prepare": 0,
+            "retry_commit": 0,
+        }
+
+    def get_dispatch_counts(self) -> dict[str, int]:
+        """Return per-peer outbound dispatch counts including REQ_PROPOSAL."""
+        return dict(self._dispatch_counts)
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -109,6 +124,17 @@ class AsyncConsensusTransportAdapter:
                     exc,
                 )
 
+    def _dispatch_guard(self, action: str, *, is_retry: bool = False) -> Callable[[], bool]:
+        """Record outbound peer dispatch only when an async task is actually spawned."""
+
+        def _record() -> bool:
+            self._dispatch_counts[action] += len(self.peer_ids)
+            if is_retry:
+                self._dispatch_counts[f"retry_{action}"] += len(self.peer_ids)
+            return True
+
+        return _record
+
     def broadcast_proposal(self, proposal: Mapping[str, Any], *, is_retry: bool = False) -> None:
         model = Proposal.model_validate(dict(proposal))
 
@@ -120,12 +146,13 @@ class AsyncConsensusTransportAdapter:
                 ),
                 return_exceptions=True,
             )
-            self._log_peer_results("propose", model.height, results)
+            self._log_peer_results("propose", model.height, results, is_retry=is_retry)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard("propose", is_retry=is_retry))
 
     def broadcast_vote(self, vote: Mapping[str, Any], *, is_retry: bool = False) -> None:
         model = Vote.model_validate(dict(vote))
+        action = model.phase.lower()
 
         async def _send() -> None:
             results = await asyncio.gather(
@@ -135,9 +162,9 @@ class AsyncConsensusTransportAdapter:
                 ),
                 return_exceptions=True,
             )
-            self._log_peer_results(model.phase.lower(), model.height, results)
+            self._log_peer_results(action, model.height, results, is_retry=is_retry)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard(action, is_retry=is_retry))
 
     def broadcast_finalized(self, finalized: Mapping[str, Any]) -> None:
         model = FinalizedBlock.model_validate(dict(finalized))
@@ -147,9 +174,9 @@ class AsyncConsensusTransportAdapter:
                 *(self.http_transport.send_finalized(peer_id, model) for peer_id in self.peer_ids),
                 return_exceptions=True,
             )
-            self._log_peer_results("finalized", model.proposal.height, results)
+            self._log_peer_results("finalized", model.proposal.height, results, is_retry=False)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard("finalized"))
 
     def request_proposal(self, height: int) -> None:
         leader_id: NodeId = self.context.leader_id  # type: ignore[assignment]
@@ -160,11 +187,26 @@ class AsyncConsensusTransportAdapter:
             if height in self._inflight_proposal_heights:
                 return False
             self._inflight_proposal_heights.add(height)
+            self._dispatch_counts["req_proposal"] += 1
             return True
 
         async def _fetch() -> None:
             try:
                 proposal = await self.http_transport.fetch_proposal(leader_id, height)
+                logger.info(
+                    "consensus_dispatch %s",
+                    json.dumps(
+                        {
+                            "node_id": self.node_id,
+                            "peer_id": leader_id,
+                            "action": "req_proposal",
+                            "height": height,
+                            "found": proposal is not None,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                )
                 if proposal is not None and self._on_proposal_fetched is not None:
                     self._on_proposal_fetched(proposal.model_dump(), leader_id)
             finally:
@@ -204,7 +246,9 @@ class AsyncConsensusTransportAdapter:
         else:
             loop.call_soon_threadsafe(_arm)
 
-    def _log_peer_results(self, action: str, height: int, results: list[Any]) -> None:
+    def _log_peer_results(
+        self, action: str, height: int, results: list[Any], *, is_retry: bool = False
+    ) -> None:
         for peer_id, item in zip(self.peer_ids, results, strict=True):
             if isinstance(item, Exception):
                 logger.warning(
@@ -214,6 +258,23 @@ class AsyncConsensusTransportAdapter:
                     action,
                     height,
                     item,
+                )
+            else:
+                payload = {
+                    "node_id": self.node_id,
+                    "peer_id": peer_id,
+                    "action": action,
+                    "height": height,
+                    "is_retry": is_retry,
+                    "ok": bool(getattr(item, "ok", False)),
+                    "status_code": getattr(item, "status_code", None),
+                    "error_code": getattr(item, "error_code", None),
+                    "sent_bytes": int(getattr(item, "sent_bytes", 0)),
+                    "received_bytes": int(getattr(item, "received_bytes", 0)),
+                }
+                logger.info(
+                    "consensus_dispatch %s",
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")),
                 )
 
     async def wait_idle(self, timeout_s: float = 5.0) -> None:

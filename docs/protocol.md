@@ -120,8 +120,9 @@ Mọi validator (kể cả Leader `node1`) đều phải tham gia quy trình b�
 - **Lưu khóa và Bỏ phiếu (Persist-Before-Send bắt buộc - Tiêu chí T22, T29):**
   1. $V_i$ tạo thông điệp vote `PREPARE` cho `block_hash`.
   2. **Lưu nguyên tử vào SQLite TRƯỚC KHI phát mạng:**
-     - Ghi khóa bền vững: `consensus_locks(height = target_height, locked_block_hash = block_hash)`.
-     - Ghi phiếu bầu của chính mình: `consensus_votes(height = target_height, phase = 'PREPARE', ...)`.
+     - Ghi đề xuất đang xử lý vào `pending_proposals`.
+     - Ghi khóa bền vững vào `height_locks(chain_id, height, view=0, block_hash)`.
+     - Ghi phiếu bầu của chính mình vào `own_votes(chain_id, height, view=0, phase='PREPARE', ...)`.
   3. Chỉ sau khi Database commit thành công, $V_i$ mới broadcast thông điệp `PREPARE` tới toàn bộ $n=4$ node.
 - **Tạo Prepared Certificate:**
   - Mỗi node duy trì một bộ thu thập phiếu (`VoteSet`) cho pha PREPARE.
@@ -133,7 +134,7 @@ Mọi validator (kể cả Leader `node1`) đều phải tham gia quy trình b�
 - **Quy trình xử lý tại Validator $V_i$:**
   1. Khi đạt trạng thái `PREPARED`, $V_i$ bắt buộc phải ký, lưu và phát phiếu `COMMIT`:
      - Tạo thông điệp vote `COMMIT` cho `block_hash` đã khóa.
-     - **Persist-Before-Send:** Ghi phiếu `COMMIT` của mình vào SQLite bảng `consensus_votes`.
+     - **Persist-Before-Send:** Ghi `PreparedCertificate` vào `certificates` và phiếu `COMMIT` của mình vào `own_votes` trong SQLite trước khi phát mạng.
      - Broadcast thông điệp `COMMIT` tới toàn bộ $n=4$ node.
      - Node chuyển sang trạng thái **COMMITTING**.
   2. **Tạo Commit Certificate và Chốt sổ (Finalization):**
@@ -144,7 +145,7 @@ Mọi validator (kể cả Leader `node1`) đều phải tham gia quy trình b�
      - Ghi `CommitCertificate` vào bảng `certificates`.
      - Cập nhật số dư (balance) và nonce của các tài khoản vào bảng `accounts`.
      - Xóa các giao dịch đã chốt khỏi mempool.
-     - Xóa `consensus_locks` của `target_height` đã hoàn tất.
+     - Xóa `height_locks` và `pending_proposals` của `target_height` đã hoàn tất (giữ `own_votes` và `certificates` phục vụ đối chiếu lịch sử).
      - Cập nhật `committed_height = target_height`.
   4. Node phát sự kiện đã chốt và sẵn sàng tăng `target_height` cho vòng tiếp theo.
 
@@ -272,9 +273,10 @@ Ví dụ chuẩn dưới đây trích trực tiếp từ `finalized_block.propos
 1. Mọi validator tuyệt đối **không được phát thông điệp mạng trước khi hoàn tất ghi đĩa (SQLite)**.
 2. Trình tự bắt buộc tại pha PREPARE:
    $$\text{Tạo Vote} \longrightarrow \text{Ghi Lock + Vote vào SQLite} \longrightarrow \text{Broadcast HTTP}$$
-3. **Phục hồi sau Crash (Restart Recovery):**
-   - Khi node khởi động lại, CSM đọc bảng `consensus_locks` và `consensus_votes` tại `target_height`.
-   - Nếu đã tồn tại lock cho `target_height`, node nạp lại `locked_block_hash` vào bộ nhớ và chỉ gửi lại (*retransmit*) phiếu bầu cũ, kiên quyết từ chối ký bất kỳ đề xuất nào khác (ngăn chặn double-signing ngoài ý muốn).
+3. **Phục hồi sau Crash (Restart Recovery) và Trạng thái `SAFETY_HALT`:**
+   - Khi node khởi động lại, CSM đọc `pending_proposals`, `height_locks`, `own_votes` và `certificates` tại `target_height`, đồng thời **xác minh lại toàn bộ chữ ký, `prev_hash`, `node_id` và tính nhất quán với khóa** trước khi gửi lại bất kỳ byte nào.
+   - Nếu đã tồn tại lock/vote hợp lệ cho `target_height`, node nạp lại `locked_block_hash` vào bộ nhớ và chỉ phát lại (*retransmit*) đúng phiếu cũ (`is_retry=True`), từ chối mọi đề xuất xung đột (`409 PROPOSAL_CONFLICT`).
+   - Nếu dữ liệu phục hồi bị sửa hoặc mâu thuẫn (ví dụ: có lock nhưng mất own PREPARE, sai chữ ký, hoặc sau này gặp hai `FinalizedBlock` hợp lệ xung đột ở cùng height đã chốt), node lập tức chuyển sang trạng thái **`SAFETY_HALT`** và trả `503 NODE_HALTED` mà không phát phiếu mới.
 
 ### 6.2 Khóa bền vững (Durable Lock)
 - Khóa được xác lập ngay tại thời điểm node đồng ý phát phiếu `PREPARE` cho `block_hash`.
@@ -354,7 +356,13 @@ Quy trình phục hồi từ `STALLED` phải tuân thủ tuần tự theo đún
      - **Gọi Storage Interface (TV3):** Gọi `save_equivocation_evidence(vote_a, vote_b)` để chuyển giao cặp bằng chứng xuống bảng SQLite `consensus_equivocations(height, phase, sender_id, vote_a_json, vote_b_json, detected_at)`.
      - **Xử lý Quorum:** Loại bỏ hoàn toàn `sender_id` khỏi `quorum_votes` (nếu trước đó đã thêm vào).
      - Ghi log cảnh báo mức CRITICAL: *Phát hiện Byzantine Equivocation từ validator `sender_id`*.
-- **Tính độc lập thứ tự:** Dù validator gửi $A$ trước $B$ sau, hay $B$ trước $A$ sau, hệ thống đều bắt được hành vi double-signing ngay khi phiếu thứ hai tới và lưu trữ đủ cả 2 chữ ký đối lập làm bằng chứng.
+- **Tính độc lập thứ tự:** Dù validator gửi $A$ trước $B$ sau, hay $B$ trước $A$ sau, hệ thống đều bắt được hành vi double-signing ngay khi phiếu thứ hai tới và lưu trữ đủ cả 2 chữ ký đối lập làm bằng chứng (sắp xếp tất định theo `(block_hash, signature)`).
+
+### 8.3 Phát hiện Leader Proposal Equivocation (`ProposalEquivocationEvidence`, Tiêu chí T16)
+- Nếu Leader (`node1`) ký và phát hai đề xuất khác `block_hash` tại cùng `(height, view = 0)`:
+  - Node trung thực khóa vào proposal hợp lệ đến trước, ghi nhận cặp `(proposal_a, proposal_b)` sắp xếp tất định vào `ProposalEquivocationEvidence`, và từ chối proposal xung đột bằng `409 PROPOSAL_CONFLICT`.
+  - Ở phía Leader (`propose_block`), trước khi ký đề xuất mới cho `target_height`, engine kiểm tra `locked_block_hash`, `active_proposal` và `pending_proposals` trong SQLite; nếu đã có đề xuất khác hash thì từ chối ngay với `409 PROPOSAL_CONFLICT` (nếu trùng hash thì tái phát đề xuất cũ với `is_retry=True`).
+  - Khi 4 node bị chia phiếu 2–2 bởi hai proposal cạnh tranh, các node trung thực giữ chặt khóa và rơi vào `STALLED`, không bao giờ chốt hai khối xung đột.
 
 ---
 
@@ -389,14 +397,17 @@ Tài liệu này được đồng bộ và liên kết trực tiếp với các 
 - TV1 cung cấp hàm verify chữ ký: `verify_signature(public_key, message_bytes, signature)`.
 
 ### Phối hợp với TV3 (Network & Storage):
-- TV3 cài đặt bảng SQLite:
-  - `consensus_votes(height, phase, block_hash, signature, created_at)`
-  - `consensus_locks(height, locked_block_hash)`
-  - `consensus_equivocations(height, phase, sender_id, vote_a_json, vote_b_json, detected_at)`
+- TV3 cài đặt các bảng SQLite bền vững trong `src/storage/schema.py` (WAL + `synchronous=FULL`):
+  - `pending_proposals(chain_id, height, view, block_hash, proposal_json, saved_at_ms)`
+  - `height_locks(chain_id, height, view, block_hash, locked_at_ms)`
+  - `own_votes(chain_id, height, view, phase, block_hash, vote_json, created_at_ms)`
+  - `certificates(chain_id, height, view, phase, block_hash, certificate_json, created_at_ms)`
+  - `received_votes(chain_id, height, view, phase, sender_id, block_hash, vote_json, received_at_ms)`
+  - `consensus_equivocations(chain_id, height, view, phase, sender_id, vote_a_json, vote_b_json, detected_at_ms)`
 - TV3 đảm bảo quy tắc `Persist-Before-Send`: ghi khóa và phiếu bầu vào SQLite trong cùng transaction trước khi gọi hàm broadcast của HTTP transport.
 - Cài đặt endpoint `GET /consensus/proposal?height={height}` để phục vụ lấy lại proposal bị thiếu.
 - Cài đặt endpoint `GET /consensus/status?height={height}` phục vụ cơ chế Slow Probe khi ở trạng thái `STALLED`.
 
 ### Phối hợp với TV4 (Frontend & Monitoring):
-- TV2 cung cấp trạng thái hiện tại qua API: `committed_height`, `target_height`, `current_phase`, `votes_received`, `is_locked`, `is_stalled`.
-- TV4 dùng dữ liệu này để hiển thị Timeline bỏ phiếu trực quan theo thời gian thực và cảnh báo vi phạm Equivocation nếu có.
+- TV2 cung cấp trạng thái hiện tại qua API: `committed_height`, `target_height`, `consensus_state`, `phase`, `prepare_count`, `commit_count`, `is_locked`, `events` (`GET /status`, `GET /consensus/status`, `GET /consensus/{height}`).
+- Cung cấp log thô có cấu trúc (`consensus_trace` ở `src.consensus.engine` và `consensus_dispatch` ở `src.consensus.network_adapter`) cùng bộ đếm `GET /metrics` (`PeerCounters`) để TV4 đối chiếu message count và timeline khi thực nghiệm.
