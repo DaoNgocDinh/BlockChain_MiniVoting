@@ -1,9 +1,17 @@
 # Khung kiểm thử và thực nghiệm
 
 Chủ trì TV4; TV2 review kết luận consensus, TV3 review môi trường, TV1 validity.
-Trạng thái W1: kế hoạch, **chưa có dữ liệu đo**, không có giá trị TPS/latency để báo cáo.
+W4 kiểm tra tính đúng đắn. Thực nghiệm hiệu năng và biểu đồ thuộc W5.
 
-## Phương pháp cần hoàn thiện W4–W5
+## Phương pháp W4–W5
+
+[Bộ chạy W4](../demo/w4-regression.md) ghi các kết quả theo mã kiểm thử
+và commit. T27 dùng ba ví, tải tuần tự và một giao dịch mỗi block. Kế hoạch
+được ký và tính sẵn trạng thái mong đợi trước lúc gửi. Sau khi cả bốn node chốt,
+bộ chạy đối chiếu block hash ở từng height, xác minh certificate và phát lại
+giao dịch từ genesis. T28 dùng trình duyệt theo dõi một giao dịch khi chỉ có
+hai node hoạt động rồi khôi phục đủ bốn node. Các mốc thời gian bao gồm
+chi phí quan sát qua API. Kết quả từng lần chạy ở [ma trận](../test-matrix.md).
 
 Theo kế hoạch mục 16–17: baseline, tắt follower/leader, duplicate, partition,
 restart/sync, workload và tham số batch/timeout. Ghi seed, warm-up, cửa sổ đo,

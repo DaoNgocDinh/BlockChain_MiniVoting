@@ -100,6 +100,7 @@ Lockfile backend được TV3 theo dõi ở issue #3 / PR #28.
 - [Backlog theo tuần](docs/backlog.md).
 - [Wireframe và checklist review W1](docs/ui.md).
 - [Ma trận T01–T30](docs/test-matrix.md): chưa chạy ghi Not run.
+- [Chạy W4 với bốn node và kiểm tra dashboard](docs/demo/w4-regression.md).
 - [Khung báo cáo theo thành viên](docs/report/outline.md).
 - [Thiết lập bảo vệ main](docs/github-setup.md).
 - [Issues](https://github.com/DaoNgocDinh/BlockChain_MiniVoting/issues).
