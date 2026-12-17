@@ -78,6 +78,50 @@ function Test-MiniVotingCommandLine {
     return [PSCustomObject]@{ Verified = $true; Reason = 'VERIFIED' }
 }
 
+function ConvertTo-MiniVotingUtcDateTime {
+    param(
+        $Value
+    )
+
+    if ($null -eq $Value) {
+        return $null
+    }
+
+    if ($Value -is [System.DateTimeOffset]) {
+        return $Value.UtcDateTime
+    }
+
+    if ($Value -is [System.DateTime]) {
+        if ($Value.Kind -eq [System.DateTimeKind]::Unspecified) {
+            return $null
+        }
+        return $Value.ToUniversalTime()
+    }
+
+    $text = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        return $null
+    }
+    $trimmed = $text.Trim()
+    # Require explicit UTC 'Z' or numeric offset (+HH:MM / -HH:MM) on ISO strings so
+    # timezone-less values are never misread under a local timezone offset.
+    if ($trimmed -notmatch '(?i)(?:Z|[+-]\d{2}:\d{2})$') {
+        return $null
+    }
+
+    $parsedOffset = [System.DateTimeOffset]::MinValue
+    $ok = [System.DateTimeOffset]::TryParse(
+        $trimmed,
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::RoundtripKind,
+        [ref]$parsedOffset
+    )
+    if (-not $ok) {
+        return $null
+    }
+    return $parsedOffset.UtcDateTime
+}
+
 function Test-MiniVotingNodeProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -93,7 +137,8 @@ function Test-MiniVotingNodeProcess {
     # Every required entry field must be present (reject incomplete/legacy entries safely)
     if (
         $null -eq $Entry.pid -or
-        [string]::IsNullOrWhiteSpace([string]$Entry.start_time_utc) -or
+        $null -eq $Entry.start_time_utc -or
+        (($Entry.start_time_utc -is [string]) -and [string]::IsNullOrWhiteSpace($Entry.start_time_utc)) -or
         [string]::IsNullOrWhiteSpace([string]$Entry.interpreter) -or
         [string]::IsNullOrWhiteSpace([string]$Entry.workspace) -or
         [string]::IsNullOrWhiteSpace([string]$Entry.host) -or
@@ -116,23 +161,17 @@ function Test-MiniVotingNodeProcess {
         return [PSCustomObject]@{ Verified = $false; Reason = 'PID_MISMATCH' }
     }
 
-    # Creation time verification defeats PID reuse after process exit
+    # Creation time verification defeats PID reuse after process exit.
+    # Normalize both timestamps to UTC by concrete type so PowerShell 7's ConvertFrom-Json
+    # (which deserializes ISO-8601 strings to DateTime) preserves UTC kind and fractional seconds.
     try {
-        $expectedTime = [System.DateTimeOffset]::Parse(
-            [string]$Entry.start_time_utc,
-            [System.Globalization.CultureInfo]::InvariantCulture,
-            [System.Globalization.DateTimeStyles]::RoundtripKind
-        ).UtcDateTime
-        $actualTime = if ($ProcessInfo.StartTimeUtc -is [datetime]) {
-            $ProcessInfo.StartTimeUtc.ToUniversalTime()
-        } else {
-            [System.DateTimeOffset]::Parse(
-                [string]$ProcessInfo.StartTimeUtc,
-                [System.Globalization.CultureInfo]::InvariantCulture,
-                [System.Globalization.DateTimeStyles]::RoundtripKind
-            ).UtcDateTime
-        }
+        $expectedTime = ConvertTo-MiniVotingUtcDateTime -Value $Entry.start_time_utc
+        $actualTime = ConvertTo-MiniVotingUtcDateTime -Value $ProcessInfo.StartTimeUtc
     } catch {
+        return [PSCustomObject]@{ Verified = $false; Reason = 'UNREADABLE_START_TIME' }
+    }
+
+    if ($null -eq $expectedTime -or $null -eq $actualTime) {
         return [PSCustomObject]@{ Verified = $false; Reason = 'UNREADABLE_START_TIME' }
     }
 

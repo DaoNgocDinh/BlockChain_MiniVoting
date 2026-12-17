@@ -8,6 +8,7 @@ terminating real OS processes.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,11 +17,57 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LIB_SCRIPT = PROJECT_ROOT / "scripts" / "node-process-lib.ps1"
-POWERSHELL_BIN = shutil.which("powershell") or shutil.which("pwsh")
 
 
-def _run_stop_double(tmp_path: Path, nodes_entries: list[dict], live_processes: dict[int, dict]):
-    if POWERSHELL_BIN is None:
+def _discover_powershell_shells() -> list[tuple[str, str]]:
+    shells: list[tuple[str, str]] = []
+    for name in ("powershell", "pwsh"):
+        resolved = shutil.which(name)
+        if resolved is not None:
+            shells.append((name, resolved))
+    return shells
+
+
+AVAILABLE_SHELLS: list[tuple[str, str]] = _discover_powershell_shells()
+POWERSHELL_BIN = AVAILABLE_SHELLS[0][1] if AVAILABLE_SHELLS else None
+
+
+def _shell_params():
+    if not AVAILABLE_SHELLS:
+        return [
+            pytest.param(
+                None,
+                id="no-powershell",
+                marks=pytest.mark.skip(
+                    reason="PowerShell (powershell/pwsh) is not available in this environment"
+                ),
+            )
+        ]
+    return [pytest.param(path, id=name) for name, path in AVAILABLE_SHELLS]
+
+
+def _run_ps_json(shell_bin: str, ps_script: str, *, tz: str | None = None) -> dict:
+    env = os.environ.copy()
+    if tz is not None:
+        env["TZ"] = tz
+    cmd = [shell_bin, "-NoProfile", "-Command", ps_script]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+    assert proc.returncode == 0, (
+        f"PowerShell ({shell_bin}) failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    return json.loads(proc.stdout)
+
+
+def _run_stop_double(
+    tmp_path: Path,
+    nodes_entries: list[dict],
+    live_processes: dict[int, dict | None],
+    *,
+    shell_bin: str | None = None,
+    tz: str | None = None,
+):
+    active_shell = shell_bin or POWERSHELL_BIN
+    if active_shell is None:
         pytest.skip("PowerShell (powershell/pwsh) is not available in this environment")
 
     pids_file = tmp_path / "nodes.json"
@@ -75,12 +122,7 @@ $output = [PSCustomObject]@{{
 $output | ConvertTo-Json -Depth 6
 """
 
-    cmd = [POWERSHELL_BIN, "-NoProfile", "-Command", ps_script]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, (
-        f"PowerShell failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    )
-    parsed = json.loads(proc.stdout)
+    parsed = _run_ps_json(active_shell, ps_script, tz=tz)
     remaining_payload = (
         json.loads(pids_file.read_text(encoding="utf-8")) if pids_file.exists() else None
     )
@@ -225,3 +267,186 @@ def test_stop_preserves_only_skipped_entries_in_mixed_batch(tmp_path: Path):
     assert summary["RemainingCount"] == 1
     assert remaining is not None
     assert [n["id"] for n in remaining["nodes"]] == ["node3"]
+
+
+@pytest.mark.parametrize("shell_bin", _shell_params())
+def test_json_roundtrip_verifies_four_nodes_and_rejects_reused_pid_in_utc_plus_7(
+    tmp_path: Path, shell_bin: str
+):
+    """Real ConvertFrom-Json round-trip against live UTC DateTime in UTC+7 (PS 5.1 & pwsh 7)."""
+    entries = [
+        {
+            **_entry(tmp_path, node_id=f"node{i}", pid=30000 + i, port=8000 + i),
+            "start_time_utc": f"2026-11-30T15:00:0{i}.7500000Z",
+        }
+        for i in range(1, 5)
+    ]
+    # Add a 5th entry simulating a reused PID whose live process started 5 minutes later.
+    reused_entry = {
+        **_entry(tmp_path, node_id="node-reused", pid=30099, port=8099),
+        "start_time_utc": "2026-11-30T15:00:01.7500000Z",
+    }
+
+    pids_file = tmp_path / "nodes-roundtrip.json"
+    pids_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "started_at": "2026-11-30T15:00:00.0000000Z",
+                "workspace": entries[0]["workspace"],
+                "interpreter": entries[0]["interpreter"],
+                "nodes": [*entries, reused_entry],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    workspace_ps = entries[0]["workspace"].replace("'", "''")
+    interp_ps = entries[0]["interpreter"].replace("'", "''")
+    pids_ps = str(pids_file).replace("'", "''")
+    lib_ps = str(LIB_SCRIPT).replace("'", "''")
+
+    # Simulate Get-MiniVotingLiveProcessInfo returning real [System.DateTime] (Kind=Utc) values
+    # while Stop-MiniVotingNodes loads nodes.json through real ConvertFrom-Json under UTC+7.
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+. '{lib_ps}'
+$killed = [System.Collections.Generic.List[int]]::new()
+$ws = '{workspace_ps}'
+$py = '{interp_ps}'
+
+function New-LiveProc([int]$Id, [int]$Port, [datetime]$Utc) {{
+    return [PSCustomObject]@{{
+        Id             = $Id
+        StartTimeUtc   = $Utc
+        ExecutablePath = $py
+        CommandLine    = (
+            "`"$py`" -m uvicorn src.api.app:app " +
+            "--app-dir `"$ws`" --host 127.0.0.1 --port $Port"
+        )
+    }}
+}}
+
+$utcKind = [System.DateTimeKind]::Utc
+$liveMap = @{{
+    30001 = New-LiveProc 30001 8001 ([datetime]::new(2026, 11, 30, 15, 0, 1, 900, $utcKind))
+    30002 = New-LiveProc 30002 8002 ([datetime]::new(2026, 11, 30, 15, 0, 2, 750, $utcKind))
+    30003 = New-LiveProc 30003 8003 ([datetime]::new(2026, 11, 30, 15, 0, 4, 500, $utcKind))
+    30004 = New-LiveProc 30004 8004 ([datetime]::new(2026, 11, 30, 15, 0, 4, 800, $utcKind))
+    30099 = New-LiveProc 30099 8099 ([datetime]::new(2026, 11, 30, 15, 5, 1, 750, $utcKind))
+}}
+
+$summary = Stop-MiniVotingNodes `
+    -PidsFile '{pids_ps}' `
+    -ProcessExistsFn {{ param([int]$TargetPid) return $liveMap.ContainsKey($TargetPid) }} `
+    -InspectProcessFn {{ param([int]$TargetPid) return $liveMap[$TargetPid] }} `
+    -KillProcessFn {{ param([int]$TargetPid, $TargetEntry) $killed.Add($TargetPid) }}
+
+[PSCustomObject]@{{
+    summary = $summary
+    killed  = @($killed)
+}} | ConvertTo-Json -Depth 6
+"""
+
+    parsed = _run_ps_json(shell_bin, ps_script, tz="Asia/Ho_Chi_Minh")
+    summary = parsed["summary"]
+    assert parsed["killed"] == [30001, 30002, 30003, 30004]
+    assert summary["StoppedCount"] == 4
+    assert summary["SkippedCount"] == 1
+    assert summary["RemainingCount"] == 1
+    assert summary["PidsFileExists"] is True
+
+    by_pid = {item["Pid"]: item for item in summary["Results"]}
+    for pid in (30001, 30002, 30003, 30004):
+        assert by_pid[pid]["Action"] == "STOPPED"
+        assert by_pid[pid]["Reason"] == "VERIFIED"
+    assert by_pid[30099]["Action"] == "SKIPPED"
+    assert by_pid[30099]["Reason"] == "START_TIME_MISMATCH"
+
+    remaining = json.loads(pids_file.read_text(encoding="utf-8"))
+    assert [n["pid"] for n in remaining["nodes"]] == [30099]
+
+
+@pytest.mark.parametrize("shell_bin", _shell_params())
+def test_start_time_normalization_handles_datetime_datetimeoffset_iso_and_fail_closed(
+    tmp_path: Path, shell_bin: str
+):
+    """Verify UTC normalization for DateTime (Utc/Local), DateTimeOffset, ISO strings & rejects."""
+    entry = _entry(tmp_path, node_id="node1", pid=40001, port=8001)
+    workspace_ps = entry["workspace"].replace("'", "''")
+    interp_ps = entry["interpreter"].replace("'", "''")
+    lib_ps = str(LIB_SCRIPT).replace("'", "''")
+
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+. '{lib_ps}'
+
+$ws = '{workspace_ps}'
+$py = '{interp_ps}'
+$utcKind = [System.DateTimeKind]::Utc
+$unspecKind = [System.DateTimeKind]::Unspecified
+$liveUtc = [datetime]::new(2026, 11, 30, 15, 0, 1, 800, $utcKind)
+$procInfo = [PSCustomObject]@{{
+    Id             = 40001
+    StartTimeUtc   = $liveUtc
+    ExecutablePath = $py
+    CommandLine    = (
+        "`"$py`" -m uvicorn src.api.app:app " +
+        "--app-dir `"$ws`" --host 127.0.0.1 --port 8001"
+    )
+}}
+
+function Test-Case($StartVal) {{
+    $e = [PSCustomObject]@{{
+        id             = 'node1'
+        pid            = 40001
+        start_time_utc = $StartVal
+        interpreter    = $py
+        workspace      = $ws
+        host           = '127.0.0.1'
+        port           = 8001
+    }}
+    return Test-MiniVotingNodeProcess -Entry $e -ProcessInfo $procInfo
+}}
+
+$dtUtc = [datetime]::new(2026, 11, 30, 15, 0, 1, 750, $utcKind)
+$dtoPlus7 = [System.DateTimeOffset]::new(
+    2026, 11, 30, 22, 0, 1, 750, [TimeSpan]::FromHours(7)
+)
+$dtUnspec = [datetime]::new(2026, 11, 30, 15, 0, 1, 800, $unspecKind)
+
+$cases = [ordered]@{{
+    datetime_utc_exact      = Test-Case $dtUtc
+    datetime_local_same     = Test-Case ($liveUtc.ToLocalTime())
+    datetimeoffset_plus7    = Test-Case $dtoPlus7
+    iso_string_z            = Test-Case '2026-11-30T15:00:01.7500000Z'
+    iso_string_plus7        = Test-Case '2026-11-30T22:00:01.7500000+07:00'
+    within_2s_tolerance     = Test-Case ($liveUtc.AddSeconds(-1.9))
+    beyond_2s_tolerance     = Test-Case ($liveUtc.AddSeconds(-2.5))
+    datetime_unspecified    = Test-Case $dtUnspec
+    string_without_timezone = Test-Case '2026-11-30T15:00:01.800'
+    invalid_string          = Test-Case 'not-a-timestamp'
+}}
+
+$cases | ConvertTo-Json -Depth 4
+"""
+
+    results = _run_ps_json(shell_bin, ps_script, tz="Asia/Ho_Chi_Minh")
+    for ok_key in (
+        "datetime_utc_exact",
+        "datetime_local_same",
+        "datetimeoffset_plus7",
+        "iso_string_z",
+        "iso_string_plus7",
+        "within_2s_tolerance",
+    ):
+        assert results[ok_key]["Verified"] is True, f"{ok_key} failed: {results[ok_key]}"
+        assert results[ok_key]["Reason"] == "VERIFIED"
+
+    assert results["beyond_2s_tolerance"]["Verified"] is False
+    assert results["beyond_2s_tolerance"]["Reason"] == "START_TIME_MISMATCH"
+
+    for bad_key in ("datetime_unspecified", "string_without_timezone", "invalid_string"):
+        assert results[bad_key]["Verified"] is False, f"{bad_key} should fail closed"
+        assert results[bad_key]["Reason"] == "UNREADABLE_START_TIME"
