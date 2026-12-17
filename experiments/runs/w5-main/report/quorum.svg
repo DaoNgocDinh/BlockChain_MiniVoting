@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 466" font-family="Arial, sans-serif">
+<title>Số node hoạt động và kích thước nhóm chứa leader</title>
+<rect width="100%" height="100%" rx="12" fill="#f4f7fa"/>
+<text x="28" y="38" fill="#233e54" font-size="23" text-anchor="start" font-weight="700">Số node hoạt động và kích thước nhóm chứa leader</text>
+<text x="28" y="64" fill="#233e54" font-size="15" text-anchor="start" font-weight="400">w5-d895a91727  /  7354c8d  ·  3 lượt/cấu hình</text>
+<text x="150" y="84" fill="#335fba" font-size="14" text-anchor="start" font-weight="700">Tiến trình online</text>
+<text x="360" y="84" fill="#087e75" font-size="14" text-anchor="start" font-weight="700">Nhóm leader</text>
+<text x="550" y="84" fill="#b45024" font-size="14" text-anchor="start" font-weight="700">Quorum cố định</text>
+<text x="26" y="133" fill="#233e54" font-size="17" text-anchor="start" font-weight="700">offline</text>
+<text x="26" y="157" fill="#233e54" font-size="14" text-anchor="start" font-weight="400">Lượt 1</text>
+<text x="134" y="177" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">2</text>
+<path d="M150 172 H920" stroke="#cdd8df"/>
+<text x="134" y="145" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">3</text>
+<path d="M150 140 H920" stroke="#cdd8df"/>
+<text x="134" y="113" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">4</text>
+<path d="M150 108 H920" stroke="#cdd8df"/>
+<path d="M150.00 105 H158.55 v32" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M150.00 111 H158.55 v32" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M158.55 137 H798.88 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M158.55 143 H798.88 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M798.88 137 H803.65 v-32" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M798.88 143 H803.65 v-32" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M803.65 105 H905.92 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M803.65 111 H905.92 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<text x="797.6534401988166" y="197" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">Nối lại 14.57 s</text>
+<path d="M905.92 105 H920.00 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M905.92 111 H920.00 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M150 140 H920" stroke="#b45024" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="150" y="197" fill="#233e54" font-size="13" text-anchor="start" font-weight="400">0 s</text>
+<text x="920" y="197" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">17.17 s</text>
+<text x="26" y="255" fill="#233e54" font-size="17" text-anchor="start" font-weight="700">split22</text>
+<text x="26" y="279" fill="#233e54" font-size="14" text-anchor="start" font-weight="400">Lượt 1</text>
+<text x="134" y="299" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">2</text>
+<path d="M150 294 H920" stroke="#cdd8df"/>
+<text x="134" y="267" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">3</text>
+<path d="M150 262 H920" stroke="#cdd8df"/>
+<text x="134" y="235" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">4</text>
+<path d="M150 230 H920" stroke="#cdd8df"/>
+<path d="M150.00 227 H150.03 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M150.00 233 H150.03 v64" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M150.03 227 H663.77 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M150.03 297 H663.77 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M663.77 227 H663.84 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M663.77 297 H663.84 v-64" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M663.84 227 H693.11 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M663.84 233 H693.11 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<text x="657.8445384619885" y="319" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">Nối lại 17.01 s</text>
+<path d="M693.11 227 H920.00 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M693.11 233 H920.00 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M150 262 H920" stroke="#b45024" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="150" y="319" fill="#233e54" font-size="13" text-anchor="start" font-weight="400">0 s</text>
+<text x="920" y="319" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">25.49 s</text>
+<text x="26" y="377" fill="#233e54" font-size="17" text-anchor="start" font-weight="700">split31</text>
+<text x="26" y="401" fill="#233e54" font-size="14" text-anchor="start" font-weight="400">Lượt 1</text>
+<text x="134" y="421" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">2</text>
+<path d="M150 416 H920" stroke="#cdd8df"/>
+<text x="134" y="389" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">3</text>
+<path d="M150 384 H920" stroke="#cdd8df"/>
+<text x="134" y="357" fill="#233e54" font-size="14" text-anchor="end" font-weight="400">4</text>
+<path d="M150 352 H920" stroke="#cdd8df"/>
+<path d="M150.00 349 H150.08 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M150.00 355 H150.08 v32" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M150.08 349 H714.96 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M150.08 387 H714.96 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M714.96 349 H716.06 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M714.96 387 H716.06 v-32" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M716.06 349 H906.19 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M716.06 355 H906.19 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<text x="710.0554382572166" y="441" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">Nối lại 12.53 s</text>
+<path d="M906.19 349 H920.00 v0" stroke="#335fba" stroke-width="4" fill="none"/>
+<path d="M906.19 355 H920.00 v0" stroke="#087e75" stroke-width="4" fill="none"/>
+<path d="M150 384 H920" stroke="#b45024" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="150" y="441" fill="#233e54" font-size="13" text-anchor="start" font-weight="400">0 s</text>
+<text x="920" y="441" fill="#233e54" font-size="13" text-anchor="end" font-weight="400">17.04 s</text>
+</svg>
