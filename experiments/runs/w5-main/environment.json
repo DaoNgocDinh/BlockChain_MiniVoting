@@ -1,0 +1,243 @@
+{
+  "commit": "7354c8d61abb7711bf935560bdb31581a5fb426b",
+  "dirty": false,
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.15",
+  "node": "v24.21.0",
+  "cpu": "AMD Ryzen 7 6800H with Radeon Graphics         ",
+  "ram_bytes": 16312393728,
+  "versions": {
+    "annotated-types": "0.8.0",
+    "anyio": "4.16.0",
+    "certifi": "2026.11.20",
+    "cffi": "2.1.1",
+    "click": "8.5.1",
+    "colorama": "0.4.6",
+    "cryptography": "50.0.2",
+    "fastapi": "0.115.12",
+    "h11": "0.16.0",
+    "httpcore": "1.0.9",
+    "httpx": "0.28.1",
+    "idna": "3.22",
+    "iniconfig": "2.3.1",
+    "packaging": "26.4",
+    "pluggy": "1.7.0",
+    "pycparser": "3.12",
+    "pydantic": "2.14.4",
+    "pydantic_core": "2.50.5",
+    "pytest": "8.3.5",
+    "ruff": "0.11.8",
+    "starlette": "0.46.2",
+    "typing_extensions": "4.16.0",
+    "typing-inspection": "0.4.5",
+    "uvicorn": "0.34.2"
+  },
+  "config": {
+    "cases": [
+      "b1",
+      "b10",
+      "b50",
+      "delay100",
+      "delay300",
+      "offline",
+      "split22",
+      "split31",
+      "duplicate"
+    ],
+    "count": 120,
+    "rate": 10,
+    "repeat": 3,
+    "warmup": 2,
+    "drain": 5,
+    "seed": 4200
+  },
+  "timeouts": {
+    "peer_request_timeout_s": 2,
+    "proposal_timeout_s": 2,
+    "prepare_timeout_s": 1,
+    "commit_timeout_s": 1,
+    "stalled_probe_interval_s": 1,
+    "stalled_probe_jitter_s": 0
+  },
+  "poll_s": 0.025,
+  "observer": "node1",
+  "network": "IPv4 loopback",
+  "quorum": 3,
+  "faults": {
+    "b1": {},
+    "b10": {},
+    "b50": {},
+    "delay100": {
+      "node1": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 100
+      },
+      "node2": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 100
+      },
+      "node3": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 100
+      },
+      "node4": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 100
+      }
+    },
+    "delay300": {
+      "node1": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 300
+      },
+      "node2": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 300
+      },
+      "node3": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 300
+      },
+      "node4": {
+        "enabled": true,
+        "seed": 4200,
+        "delay_ms": 300
+      }
+    },
+    "offline": {},
+    "split22": {
+      "node1": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2"
+          ],
+          [
+            "node3",
+            "node4"
+          ]
+        ]
+      },
+      "node2": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2"
+          ],
+          [
+            "node3",
+            "node4"
+          ]
+        ]
+      },
+      "node3": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2"
+          ],
+          [
+            "node3",
+            "node4"
+          ]
+        ]
+      },
+      "node4": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2"
+          ],
+          [
+            "node3",
+            "node4"
+          ]
+        ]
+      }
+    },
+    "split31": {
+      "node1": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2",
+            "node3"
+          ],
+          [
+            "node4"
+          ]
+        ]
+      },
+      "node2": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2",
+            "node3"
+          ],
+          [
+            "node4"
+          ]
+        ]
+      },
+      "node3": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2",
+            "node3"
+          ],
+          [
+            "node4"
+          ]
+        ]
+      },
+      "node4": {
+        "enabled": true,
+        "seed": 4200,
+        "partitions": [
+          [
+            "node1",
+            "node2",
+            "node3"
+          ],
+          [
+            "node4"
+          ]
+        ]
+      }
+    },
+    "duplicate": {
+      "node4": {
+        "enabled": true,
+        "seed": 4200,
+        "duplicate_rate": 1.0,
+        "actions": [
+          "prepare",
+          "commit"
+        ]
+      }
+    }
+  }
+}

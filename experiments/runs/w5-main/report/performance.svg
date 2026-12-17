@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 365" font-family="Arial, sans-serif">
+<title>Thông lượng và độ trễ đầu cuối</title>
+<rect width="100%" height="100%" rx="12" fill="#f4f7fa"/>
+<text x="28" y="38" fill="#233e54" font-size="23" text-anchor="start" font-weight="700">Thông lượng và độ trễ đầu cuối</text>
+<text x="28" y="64" fill="#233e54" font-size="15" text-anchor="start" font-weight="400">w5-d895a91727  /  7354c8d  ·  3 lượt/cấu hình   ·   Chấm là trung vị, vạch là min–max. Dấu — khi thiếu dữ liệu.</text>
+<text x="28" y="105" fill="#087e75" font-size="17" text-anchor="start" font-weight="700">TPS theo giới hạn batch</text>
+<text x="72" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">1 tx</text>
+<rect x="49" y="277.72" width="46" height="32.28" fill="#087e75" opacity=".19"/>
+<path d="M72 281.93 V274.91 m-6 0 h12 M66 281.93 h12" stroke="#087e75" stroke-width="2"/>
+<circle cx="72" cy="277.72" r="5" fill="#087e75"/>
+<text x="72" y="260.91" fill="#087e75" font-size="15" text-anchor="middle" font-weight="700">1.92</text>
+<text x="168" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">10 tx</text>
+<rect x="145" y="155.61" width="46" height="154.39" fill="#087e75" opacity=".19"/>
+<path d="M168 172.46 V150.0 m-6 0 h12 M162 172.46 h12" stroke="#087e75" stroke-width="2"/>
+<circle cx="168" cy="155.61" r="5" fill="#087e75"/>
+<text x="168" y="136.0" fill="#087e75" font-size="15" text-anchor="middle" font-weight="700">9.17</text>
+<text x="264" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">50 tx</text>
+<rect x="241" y="158.42" width="46" height="151.58" fill="#087e75" opacity=".19"/>
+<path d="M264 165.44 V154.21 m-6 0 h12 M258 165.44 h12" stroke="#087e75" stroke-width="2"/>
+<circle cx="264" cy="158.42" r="5" fill="#087e75"/>
+<text x="264" y="140.21" fill="#087e75" font-size="15" text-anchor="middle" font-weight="700">9.0</text>
+<path d="M30 311 h278" stroke="#a8b7c3"/>
+<text x="340" y="105" fill="#335fba" font-size="17" text-anchor="start" font-weight="700">p95 theo batch · ms</text>
+<text x="384" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">1 tx</text>
+<rect x="361" y="159.78" width="46" height="150.22" fill="#335fba" opacity=".19"/>
+<path d="M384 204.64 V150.0 m-6 0 h12 M378 204.64 h12" stroke="#335fba" stroke-width="2"/>
+<circle cx="384" cy="159.78" r="5" fill="#335fba"/>
+<text x="384" y="136.0" fill="#335fba" font-size="15" text-anchor="middle" font-weight="700">12182.5</text>
+<text x="480" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">10 tx</text>
+<rect x="457" y="268.82" width="46" height="41.18" fill="#335fba" opacity=".19"/>
+<path d="M480 289.51 V258.11 m-6 0 h12 M474 289.51 h12" stroke="#335fba" stroke-width="2"/>
+<circle cx="480" cy="268.82" r="5" fill="#335fba"/>
+<text x="480" y="244.11" fill="#335fba" font-size="15" text-anchor="middle" font-weight="700">3339.7</text>
+<text x="576" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">50 tx</text>
+<rect x="553" y="273.66" width="46" height="36.34" fill="#335fba" opacity=".19"/>
+<path d="M576 279.43 V271.32 m-6 0 h12 M570 279.43 h12" stroke="#335fba" stroke-width="2"/>
+<circle cx="576" cy="273.66" r="5" fill="#335fba"/>
+<text x="576" y="257.32" fill="#335fba" font-size="15" text-anchor="middle" font-weight="700">2946.9</text>
+<path d="M342 311 h278" stroke="#a8b7c3"/>
+<text x="652" y="105" fill="#b45024" font-size="17" text-anchor="start" font-weight="700">p95 theo độ trễ · ms</text>
+<text x="696" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">0 ms</text>
+<rect x="673" y="264.98" width="46" height="45.02" fill="#b45024" opacity=".19"/>
+<path d="M696 287.6 V253.27 m-6 0 h12 M690 287.6 h12" stroke="#b45024" stroke-width="2"/>
+<circle cx="696" cy="264.98" r="5" fill="#b45024"/>
+<text x="696" y="239.27" fill="#b45024" font-size="15" text-anchor="middle" font-weight="700">3339.7</text>
+<text x="792" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">100 ms</text>
+<rect x="769" y="252.3" width="46" height="57.70" fill="#b45024" opacity=".19"/>
+<path d="M792 277.06 V195.27 m-6 0 h12 M786 277.06 h12" stroke="#b45024" stroke-width="2"/>
+<circle cx="792" cy="252.3" r="5" fill="#b45024"/>
+<text x="792" y="181.27" fill="#b45024" font-size="15" text-anchor="middle" font-weight="700">4280.4</text>
+<text x="888" y="337" fill="#233e54" font-size="14" text-anchor="middle" font-weight="400">300 ms</text>
+<rect x="865" y="152.22" width="46" height="157.78" fill="#b45024" opacity=".19"/>
+<path d="M888 169.84 V150.0 m-6 0 h12 M882 169.84 h12" stroke="#b45024" stroke-width="2"/>
+<circle cx="888" cy="152.22" r="5" fill="#b45024"/>
+<text x="888" y="136.0" fill="#b45024" font-size="15" text-anchor="middle" font-weight="700">11704.2</text>
+<path d="M654 311 h278" stroke="#a8b7c3"/>
+</svg>
