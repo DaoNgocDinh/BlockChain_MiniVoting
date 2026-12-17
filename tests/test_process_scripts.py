@@ -63,6 +63,7 @@ def _run_stop_double(
     nodes_entries: list[dict],
     live_processes: dict[int, dict | None],
     *,
+    node_ids: list[str] | None = None,
     shell_bin: str | None = None,
     tz: str | None = None,
 ):
@@ -85,6 +86,11 @@ def _run_stop_double(
         json.dumps({str(k): v for k, v in live_processes.items()}, indent=2),
         encoding="utf-8",
     )
+
+    node_ids_arg = ""
+    if node_ids:
+        quoted = ", ".join("'" + nid.replace("'", "''") + "'" for nid in node_ids)
+        node_ids_arg = f"    -NodeIds @({quoted}) `\n"
 
     ps_script = f"""
 $ErrorActionPreference = 'Stop'
@@ -111,7 +117,7 @@ $killFn = {{
 
 $summary = Stop-MiniVotingNodes `
     -PidsFile '{str(pids_file).replace("'", "''")}' `
-    -ProcessExistsFn $existsFn `
+{node_ids_arg}    -ProcessExistsFn $existsFn `
     -InspectProcessFn $inspectFn `
     -KillProcessFn $killFn
 
@@ -267,6 +273,58 @@ def test_stop_preserves_only_skipped_entries_in_mixed_batch(tmp_path: Path):
     assert summary["RemainingCount"] == 1
     assert remaining is not None
     assert [n["id"] for n in remaining["nodes"]] == ["node3"]
+
+
+def test_stop_selective_node_id_stops_only_verified_target_and_preserves_others(tmp_path: Path):
+    entries = [
+        _entry(tmp_path, node_id=f"node{i}", pid=21000 + i, port=8000 + i) for i in range(1, 5)
+    ]
+    live = {
+        e["pid"]: {
+            "Id": e["pid"],
+            "StartTimeUtc": e["start_time_utc"],
+            "ExecutablePath": e["interpreter"],
+            "CommandLine": (
+                f'"{e["interpreter"]}" -m uvicorn src.api.app:app '
+                f'--app-dir "{e["workspace"]}" --host 127.0.0.1 --port {e["port"]}'
+            ),
+        }
+        for e in entries
+    }
+    summary, killed, remaining = _run_stop_double(tmp_path, entries, live, node_ids=["node4"])
+    assert killed == [21004]
+    assert summary["StoppedCount"] == 1
+    assert summary["SkippedCount"] == 0
+    assert summary["PreservedCount"] == 3
+    assert summary["RemainingCount"] == 3
+    assert summary["UnmatchedNodeIds"] == []
+    assert remaining is not None
+    assert [n["id"] for n in remaining["nodes"]] == ["node1", "node2", "node3"]
+
+
+def test_stop_selective_node_id_fails_closed_for_unverified_target(tmp_path: Path):
+    entries = [
+        _entry(tmp_path, node_id=f"node{i}", pid=22000 + i, port=8000 + i) for i in range(1, 5)
+    ]
+    live = {
+        22004: {
+            "Id": 22004,
+            "StartTimeUtc": entries[3]["start_time_utc"],
+            "ExecutablePath": entries[3]["interpreter"],
+            "CommandLine": f'"{entries[3]["interpreter"]}" some_other_tool.py',
+        }
+    }
+    summary, killed, remaining = _run_stop_double(
+        tmp_path, entries, live, node_ids=["node4", "node9"]
+    )
+    assert killed == []
+    assert summary["StoppedCount"] == 0
+    assert summary["SkippedCount"] == 1
+    assert summary["PreservedCount"] == 3
+    assert summary["RemainingCount"] == 4
+    assert summary["UnmatchedNodeIds"] == ["node9"]
+    assert remaining is not None
+    assert [n["id"] for n in remaining["nodes"]] == ["node1", "node2", "node3", "node4"]
 
 
 @pytest.mark.parametrize("shell_bin", _shell_params())

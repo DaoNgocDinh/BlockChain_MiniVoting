@@ -271,6 +271,7 @@ function Stop-MiniVotingNodes {
     param(
         [Parameter(Mandatory = $true)]
         [string]$PidsFile,
+        [string[]]$NodeIds = @(),
         [scriptblock]$ProcessExistsFn = {
             param([int]$TargetPid)
             $null -ne (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)
@@ -285,12 +286,21 @@ function Stop-MiniVotingNodes {
         }
     )
 
+    $targetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rawId in @($NodeIds)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$rawId)) {
+            $null = $targetSet.Add(([string]$rawId).Trim())
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $PidsFile)) {
         return [PSCustomObject]@{
             StoppedCount       = 0
             AlreadyExitedCount = 0
             SkippedCount       = 0
             RemainingCount     = 0
+            PreservedCount     = 0
+            UnmatchedNodeIds   = @($targetSet)
             PidsFileExists     = $false
             Results            = @()
         }
@@ -303,8 +313,20 @@ function Stop-MiniVotingNodes {
     $stoppedCount = 0
     $alreadyExitedCount = 0
     $skippedCount = 0
+    $preservedCount = 0
+    $matchedTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($entry in $entries) {
+        $entryId = [string]$entry.id
+        if ($targetSet.Count -gt 0 -and -not $targetSet.Contains($entryId)) {
+            $preservedCount++
+            $remainingNodes += $entry
+            continue
+        }
+        if ($targetSet.Count -gt 0) {
+            $null = $matchedTargets.Add($entryId)
+        }
+
         $pidToStop = [int]$entry.pid
         $exists = & $ProcessExistsFn $pidToStop
 
@@ -344,6 +366,13 @@ function Stop-MiniVotingNodes {
         }
     }
 
+    $unmatched = @()
+    foreach ($wanted in $targetSet) {
+        if (-not $matchedTargets.Contains($wanted)) {
+            $unmatched += $wanted
+        }
+    }
+
     if ($remainingNodes.Count -eq 0) {
         Remove-Item -LiteralPath $PidsFile -Force -ErrorAction SilentlyContinue
     } else {
@@ -364,6 +393,8 @@ function Stop-MiniVotingNodes {
         AlreadyExitedCount = $alreadyExitedCount
         SkippedCount       = $skippedCount
         RemainingCount     = $remainingNodes.Count
+        PreservedCount     = $preservedCount
+        UnmatchedNodeIds   = @($unmatched)
         PidsFileExists     = (Test-Path -LiteralPath $PidsFile)
         Results            = $results
     }
