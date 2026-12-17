@@ -109,7 +109,7 @@ Khi thực thi một block gồm `k` giao dịch:
 
 ## 4. Bằng chứng kiểm thử
 
-Toàn bộ kịch bản phần lõi (`T01–T09`, `T14`, `T23`, `T26`, `Workload W5`) đã hợp nhất và chạy hồi quy đạt trên `main` (`4fb4547`): **171/171** test lõi TV1 (`3.33s`), **466 passed / 2 skipped** toàn repo (`52.16s`, 2 ca skip là opt-in `MINIVOTING_W3_TX_FILE` và `T28 --ui`), `ruff check` & `ruff format --check` (**99 files**) và `node scripts/verify-wire-v1.mjs` đều xanh. Bằng chứng chạy trực tiếp trên 4 node thật cho chuyển coin, chặn lỗi đầu vào và tamper `T26 → SAFETY_HALT` được ghi nhận chi tiết tại [w6-core-demo.md](../demo/w6-core-demo.md).
+Toàn bộ kịch bản phần lõi (`T01–T09`, `T14`, `T23`, `T26`, `Workload W5`) đã hợp nhất và chạy hồi quy đạt trên `main` (`4fb4547` / `103c061`): **182/182** test TV1 (gồm **171** test lõi `test_core_*` + **11** test ví CLI `test_wallet_cli.py`), **466 passed / 2 skipped** toàn repo (`52.16s`, 2 ca skip là opt-in `MINIVOTING_W3_TX_FILE` và `T28 --ui`), `ruff check` & `ruff format --check` (**99 files**) và `node scripts/verify-wire-v1.mjs` đều xanh. Bằng chứng chạy trực tiếp trên 4 node thật cho chuyển coin, chặn lỗi đầu vào và tamper `T26 → SAFETY_HALT` được ghi nhận chi tiết tại [w6-core-demo.md](../demo/w6-core-demo.md).
 
 | Mã test | Nội dung kiểm chứng | Trạng thái & Nguồn bằng chứng |
 |---|---|---|
@@ -129,7 +129,7 @@ Toàn bộ kịch bản phần lõi (`T01–T09`, `T14`, `T23`, `T26`, `Workload
 
 Lệnh tái hiện bộ kiểm thử phần lõi và phục hồi:
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/unit/test_core_wire_fixture.py tests/unit/test_core_primitives.py tests/unit/test_core_signing.py tests/unit/test_core_execution.py tests/unit/test_core_mempool.py tests/unit/test_core_wallet_cli.py tests/unit/test_core_workload.py tests/fault/test_core_recovery_and_tamper.py tests/fault/test_core_sqlite_crash_and_corruption.py tests/fault/test_core_sqlite_process_crash.py tests/integration/test_core_mempool_and_committed_state.py -q
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_core_wire_fixture.py tests/unit/test_core_primitives.py tests/unit/test_core_genesis.py tests/unit/test_core_signing.py tests/unit/test_core_execution.py tests/unit/test_core_mempool.py tests/unit/test_wallet_cli.py tests/unit/test_core_workload.py tests/fault/test_core_recovery_and_tamper.py tests/fault/test_core_sqlite_crash_and_corruption.py tests/fault/test_core_sqlite_process_crash.py tests/integration/test_core_mempool_and_committed_state.py -q
 node scripts/verify-wire-v1.mjs
 ```
 
@@ -139,13 +139,13 @@ node scripts/verify-wire-v1.mjs
 
 | Mốc | Issue / PR | Phạm vi đóng góp chính | Bằng chứng kiểm thử & tài liệu |
 |---|---|---|---|
-| **W1** | `#1` / PR `#30` | Mô hình dữ liệu v1, `parse_strict_json`, canonical bytes, SHA-256, sinh genesis & kiểm khóa validator | `docs/data-model.md`, `test_core_wire_fixture.py`, `test_core_primitives.py` (`T01`) |
-| **W2** | `#5` / PR `#36` | Ký/xác minh Ed25519 tách miền, thực thi tuần tự `execute_block`/`validate_block`, ví CLI `scripts/wallet.py` | `test_core_signing.py`, `test_core_execution.py`, `test_core_wallet_cli.py` (`T02–T04`, `T06–T09`, `T14`) |
+| **W1** | `#1` / PR `#30` | Mô hình dữ liệu v1, `parse_strict_json`, canonical bytes, SHA-256, sinh genesis & kiểm khóa validator | `docs/data-model.md`, `test_core_wire_fixture.py`, `test_core_primitives.py`, `test_core_genesis.py` (`T01`) |
+| **W2** | `#5` / PR `#36` | Ký/xác minh Ed25519 tách miền, thực thi tuần tự `execute_block`/`validate_block`, ví CLI `scripts/wallet.py` | `test_core_signing.py`, `test_core_execution.py`, `test_wallet_cli.py` (`T02–T04`, `T06–T09`, `T14`) |
 | **W3** | `#9` / PR `#37` | `Mempool` chống trùng, chọn thứ tự xác định theo kích thước `Block` thật, tích hợp committed state | `test_core_mempool.py`, `test_core_mempool_and_committed_state.py` (`T05`, `T11`) |
 | **W4** | `#13` / PR `#39` | `replay_chain`, `verify_snapshot_integrity`, phát hiện local corruption (`CORRUPTED_LEDGER`) và crash SQLite | `test_core_recovery_and_tamper.py`, `test_core_sqlite_crash_and_corruption.py`, `test_core_sqlite_process_crash.py` (`T23`, `T26`) |
 | **W5** | `#17` / PR `#42` | Bộ sinh workload tái lập `src/core/workload.py`, `scripts/generate-workload.py`, phân loại lỗi benchmark và chương báo cáo `docs/report/core.md` | `test_core_workload.py`, `docs/report/core.md` |
-| **W6** | `#21` (nhánh W6) | Nghiệm thu core trên `main` (`4fb4547`), rà không còn lỗi chặn release, kịch bản + bằng chứng demo 4 node thật & vấn đáp, chốt chương báo cáo + bảng đóng góp | `docs/demo/w6-core-demo.md`, `docs/report/core.md` (171/171 core, 466/466 repo) |
-| **Review chéo** | PR `#27`, `#28`, `#29`, `#31`, `#33`, `#34`, `#35`, `#38`, `#41`, `#43`, `#45`, `#46`, `#47` | Rà hợp đồng wire v1, tích hợp consensus/storage/network/workload và báo cáo các thành viên TV2, TV3, TV4 | Lịch sử review trên GitHub repository |
+| **W6** | `#21` / PR `#49` | Nghiệm thu core trên `main` (`4fb4547`), rà không còn lỗi chặn release, kịch bản + bằng chứng demo 4 node thật & vấn đáp, chốt chương báo cáo + bảng đóng góp | `docs/demo/w6-core-demo.md`, `docs/report/core.md` (182/182 TV1, 466/466 repo) |
+| **Review chéo** | PR `#27`, `#28`, `#29`, `#31`, `#33`, `#34`, `#35`, `#38`, `#41`, `#43`, `#45`, `#46`, `#47`, `#48` | Rà hợp đồng wire v1, tích hợp consensus/storage/network/workload và báo cáo các thành viên TV2, TV3, TV4 | Lịch sử review trên GitHub repository |
 
 ---
 

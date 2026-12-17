@@ -91,6 +91,8 @@ foreach ($p in @(8001, 8002, 8003, 8004)) {
 
 Kiểm tra lại `/accounts/$alice` và `/status`: `height` vẫn là `1`, `alice = 960 (nonce = 1)`, `bob = 1040 (nonce = 0)`.
 
+> **Lưu ý khi chạy trực tiếp:** 3 lệnh `wallet.py send` cho các ca lỗi (`INVALID_SIGNATURE`, `NONCE_CONFLICT`, `INSUFFICIENT_FUNDS`) trả `$LASTEXITCODE = 1` (hành vi kỳ vọng của CLI khi node từ chối giao dịch) dù vẫn in đầy đủ JSON phản hồi ra màn hình.
+
 ### Phần D · Demo sửa trực tiếp SQLite (`T26 → SAFETY_HALT`) *(chạy ở cuối buổi)*
 
 > **Cảnh báo:** Luôn chạy phần sửa DB ở **cuối buổi demo** (hoặc trên thư mục thử nghiệm riêng) và không xóa riêng bảng `height_locks`/`own_votes` để cứu chuỗi cũ.
@@ -112,6 +114,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-all-nodes.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-all-nodes.ps1
 ```
 
+> **Lưu ý hành vi kỳ vọng ở bước 3:** Do `node4` đã vào `SAFETY_HALT` (`consensus_ready = false`), `scripts/start-all-nodes.ps1` sẽ chờ hết `20s`, in `WARNING` cho `node4` và thoát với `exit code 1` dù cả 4 tiến trình (gồm `node4` trả `/health = 200`) vẫn đang chạy bình thường; đây là tín hiệu dự kiến trước khi chạy bước 4.
+
 ---
 
 ## 3. Bằng chứng thực chạy trên `main` (`4fb4547`)
@@ -128,7 +132,7 @@ Thực hiện trực tiếp trên Windows 11 (Python `3.14.8`, Windows PowerShel
 | Chi vượt số dư (`amount = 5000 > 960`, `T06`) | HTTP `409`, `detail.code = "INSUFFICIENT_FUNDS"` (`tx 0: balance 960 < amount 5000`) | **Đạt** |
 | Sửa trực tiếp `data/node4/ledger.sqlite` (`balance = 999999`, `T26`) | Sau restart: `node1..node3` giữ `Height = 1`, `Ready = True`; `node4` tự vào `SAFETY_HALT` (`/health` trả `consensus_ready = false`, `/status` và `/accounts/{alice}` trả HTTP `503 NODE_HALTED`, `/metrics` giữ `200`) | **Đạt** |
 | Dừng cụm (`stop-all-nodes.ps1`) | Dừng **4/4 `[VERIFIED]`**, 0 bỏ qua an toàn | **Đạt** |
-| Bộ kiểm thử tự động trên `4fb4547` | TV1 core suite: **171 passed** (3.33s); toàn bộ repo: **466 passed, 2 skipped** (52.16s); `ruff check` & `ruff format --check` (**99 files**): pass; `node scripts/verify-wire-v1.mjs`: pass | **Đạt** |
+| Bộ kiểm thử tự động trên `4fb4547` / `103c061` | Bộ test TV1 (12 file): **182 passed** (**171** core + **11** ví CLI); toàn bộ repo: **466 passed, 2 skipped** (52.16s); `ruff check` & `ruff format --check` (**99 files**): pass; `node scripts/verify-wire-v1.mjs`: pass | **Đạt** |
 
 ---
 
