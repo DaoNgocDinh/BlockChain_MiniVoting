@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BlockChain MiniVoting — Slide Bảo vệ Đồ án (Nhóm 4)</title>
+<style>
+  :root {
+    --bg: #f4f7fa;
+    --surface: #ffffff;
+    --ink: #182b3a;
+    --muted: #4b6275;
+    --teal: #087e75;
+    --blue: #2f5cb3;
+    --amber: #b45024;
+    --line: #d4dfe8;
+    --soft-teal: #e8f5f3;
+    --soft-blue: #ebf1fb;
+    --soft-amber: #fdf0ea;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", Arial, sans-serif;
+    background: #10202e;
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .deck {
+    width: min(1120px, 100%);
+    aspect-ratio: 16 / 9;
+    position: relative;
+  }
+  .slide {
+    display: none;
+    width: 100%;
+    height: 100%;
+    background: var(--surface);
+    border-radius: 14px;
+    padding: 40px 52px 54px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+    position: relative;
+  }
+  .slide.active { display: flex; }
+  .slide.cover {
+    background: linear-gradient(135deg, #0f2436 0%, #163d52 60%, #0b5d57 100%);
+    color: #ffffff;
+  }
+  .slide.cover .muted, .slide.cover .meta { color: #c7dce6; }
+  .eyebrow {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--teal);
+    margin-bottom: 6px;
+  }
+  .slide.cover .eyebrow { color: #7ce6dc; }
+  h1 { font-size: 44px; line-height: 1.15; margin-bottom: 14px; }
+  h2 { font-size: 29px; line-height: 1.2; margin-bottom: 14px; color: var(--ink); }
+  h3 { font-size: 17px; margin-bottom: 6px; color: var(--blue); }
+  p, li { font-size: 16.5px; line-height: 1.48; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 7px; }
+  .body { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .card {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 15px 17px;
+  }
+  .card.teal { background: var(--soft-teal); border-color: #b7e2dc; }
+  .card.blue { background: var(--soft-blue); border-color: #c5d6f4; }
+  .card.amber { background: var(--soft-amber); border-color: #f0ccb9; }
+  .stat { font-size: 30px; font-weight: 800; color: var(--teal); line-height: 1.1; margin-bottom: 4px; }
+  .stat.blue { color: var(--blue); }
+  .stat.amber { color: var(--amber); }
+  .small { font-size: 13.5px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 7px 9px; text-align: left; }
+  th { background: var(--bg); color: var(--ink); font-weight: 700; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code {
+    font-family: Consolas, "Courier New", monospace;
+    background: #e9eff5;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.9em;
+  }
+  .slide.cover code { background: rgba(255,255,255,0.14); color: #fff; }
+  .flow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 6px 0;
+  }
+  .step {
+    flex: 1;
+    background: var(--soft-blue);
+    border: 1px solid #c5d6f4;
+    border-radius: 8px;
+    padding: 10px 12px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .step.teal { background: var(--soft-teal); border-color: #b7e2dc; color: #065a53; }
+  .arrow { font-size: 20px; font-weight: 700; color: var(--muted); }
+  .fig {
+    width: 100%;
+    max-height: 370px;
+    object-fit: contain;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .footer {
+    position: absolute;
+    bottom: 16px;
+    left: 52px;
+    right: 52px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+  }
+  .slide.cover .footer { border-top-color: rgba(255,255,255,0.2); color: #b9d2df; }
+  .controls {
+    margin-top: 12px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    color: #dbe7f0;
+    font-size: 14px;
+  }
+  button {
+    background: #1f415e;
+    color: #fff;
+    border: 1px solid #356084;
+    border-radius: 8px;
+    padding: 7px 14px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  button:hover { background: #29567b; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .controls { display: none; }
+    .deck { width: 100%; aspect-ratio: auto; }
+    .slide { display: flex !important; page-break-after: always; box-shadow: none; border: 1px solid #ccc; height: 96vh; margin-bottom: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="deck" id="deck">
+
+  <!-- Slide 1: Cover -->
+  <section class="slide cover active">
+    <div class="body">
+      <div class="eyebrow">Đồ án Chuỗi khối và Công nghệ Sổ cái Phân tán · Nhóm 4</div>
+      <h1>BlockChain MiniVoting</h1>
+      <p style="font-size:21px; max-width:860px; color:#e6f2f7;">
+        Hệ thống Blockchain Permissioned 4 Validator với Giao thức Đồng thuận Ba Pha
+        <code>PROPOSE → PREPARE → COMMIT</code>, Ngưỡng Chốt <code>3/4</code> và Kiểm chứng Thực nghiệm
+      </p>
+      <div class="grid-4" style="margin-top:20px;">
+        <div class="card" style="background:rgba(255,255,255,0.1); border-color:rgba(255,255,255,0.2);">
+          <strong style="color:#7ce6dc;">TV1 · @CaoDucDao</strong>
+          <div class="small" style="color:#d6e7f0; margin-top:4px;">Core, Hash/Ed25519, Mempool, Ví CLI</div>
+        </div>
+        <div class="card" style="background:rgba(255,255,255,0.1); border-color:rgba(255,255,255,0.2);">
+          <strong style="color:#7ce6dc;">TV2 · @germnguyen</strong>
+          <div class="small" style="color:#d6e7f0; margin-top:4px;">Consensus Engine, Certificate, Raw Trace</div>
+        </div>
+        <div class="card" style="background:rgba(255,255,255,0.1); border-color:rgba(255,255,255,0.2);">
+          <strong style="color:#7ce6dc;">TV3 · @pvduc05</strong>
+          <div class="small" style="color:#d6e7f0; margin-top:4px;">Network, API v1, SQLite, Sync &amp; Ops</div>
+        </div>
+        <div class="card" style="background:rgba(255,255,255,0.1); border-color:rgba(255,255,255,0.2);">
+          <strong style="color:#7ce6dc;">TV4 · @DaoNgocDinh</strong>
+          <div class="small" style="color:#d6e7f0; margin-top:4px;">Dashboard, T01–T30, W5 Benchmark</div>
+        </div>
+      </div>
+    </div>
+    <div class="footer">
+      <span>github.com/DaoNgocDinh/BlockChain_MiniVoting</span>
+      <span>Main commit: 4fb4547 · Slide 1 / 12</span>
+    </div>
+  </section>
+
+  <!-- Slide 2: Bài toán & Định vị phạm vi -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">1. Giới thiệu &amp; Phạm vi</div>
+      <h2>Bài toán, Mục tiêu và Giới hạn Thiết kế Trung thực</h2>
+    </div>
+    <div class="body">
+      <div class="grid-2">
+        <div class="card teal">
+          <h3>Mục tiêu đã hoàn thiện</h3>
+          <ul>
+            <li><strong>4 tiến trình validator thật</strong> (<code>node1..node4</code>, cổng <code>8001–8004</code>), mỗi node có SQLite và khóa Ed25519 riêng.</li>
+            <li>Giao dịch chuyển coin có chữ ký số, kiểm tra số dư/nonce, thực thi tất định và ghi sổ cái nguyên tử.</li>
+            <li>Đồng thuận ba pha <code>PROPOSE → PREPARE → COMMIT</code> với <code>CommitCertificate</code> gồm ≥ 3/4 chữ ký hợp lệ.</li>
+            <li>Dashboard React quan sát trực tiếp 4 node, tách biệt hoàn toàn <code>202 accepted</code> với <code>committed</code>.</li>
+          </ul>
+        </div>
+        <div class="card amber">
+          <h3>Định vị phạm vi (Không thổi phồng)</h3>
+          <ul>
+            <li><strong>Voting</strong> là bỏ phiếu xác nhận block giữa validator, <em>không phải</em> ứng dụng bầu cử người dùng.</li>
+            <li><strong>PBFT-inspired, không phải PBFT đầy đủ:</strong> cố định Leader <code>node1</code> (<code>view = 0</code>), chưa cài <code>VIEW-CHANGE</code>.</li>
+            <li><strong>Ưu tiên tuyệt đối Safety:</strong> khi leader tắt hoặc chia mạng 2–2, hệ thống dừng tiến triển an toàn (<code>LEADER_UNAVAILABLE</code> / <code>STALLED</code>), không fork, không hạ quorum.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="footer"><span>BlockChain MiniVoting · Nhóm 4</span><span>Slide 2 / 12</span></div>
+  </section>
+
+  <!-- Slide 3: Kiến trúc hệ thống -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">2. Kiến trúc hệ thống</div>
+      <h2>4 Tiến trình Độc lập, Hợp đồng API v1 &amp; Cách ly Dữ liệu</h2>
+    </div>
+    <div class="body">
+      <div class="flow">
+        <div class="step">Ví CLI (TV1)<br><span class="small">Ký Ed25519 ngoài node</span></div>
+        <div class="arrow">→</div>
+        <div class="step">FastAPI Wire Guard<br><span class="small">Strict JSON · 4/512 KiB</span></div>
+        <div class="arrow">→</div>
+        <div class="step teal">ConsensusEngine<br><span class="small">11 trạng thái · RLock</span></div>
+        <div class="arrow">→</div>
+        <div class="step teal">SQLite WAL + FULL<br><span class="small">10 bảng · Atomic Commit</span></div>
+        <div class="arrow">→</div>
+        <div class="step">Dashboard (TV4)<br><span class="small">Read-only · Poll 1s</span></div>
+      </div>
+      <div class="grid-3" style="margin-top:8px;">
+        <div class="card">
+          <h3>Cách ly hoàn toàn</h3>
+          <p class="small">4 tiến trình OS riêng, <code>data/nodeX/ledger.sqlite</code> riêng, <code>keys/nodeX.key</code> riêng. Không node nào giữ khóa của node khác.</p>
+        </div>
+        <div class="card">
+          <h3>Không giữ khóa qua mạng</h3>
+          <p class="small">Thứ tự khóa nghiêm ngặt: <code>consensus.lock → _tx_coord_lock → mempool._lock</code>. Không giữ SQLite transaction khi chờ HTTP.</p>
+        </div>
+        <div class="card">
+          <h3>An toàn vận hành</h3>
+          <p class="small">Script PowerShell kiểm 6 điều kiện PID/UTC/workspace trước khi dừng (PS 5.1 &amp; pwsh 7); không xóa DB/khóa âm thầm.</p>
+        </div>
+      </div>
+    </div>
+    <div class="footer"><span>BlockChain MiniVoting · Kiến trúc</span><span>Slide 3 / 12</span></div>
+  </section>
+
+  <!-- Slide 4: TV1 Core -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">3. Module TV1 · Core Blockchain</div>
+      <h2>Canonical Serialization, Chữ ký Tách miền &amp; Toàn vẹn Trạng thái</h2>
+    </div>
+    <div class="body">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Quy tắc mật mã &amp; mô hình dữ liệu</h3>
+          <ul>
+            <li><strong>Canonical JSON:</strong> sắp key tất định, chặn <code>float</code>, <code>bool</code>, key lặp, vượt <code>2^53 - 1</code>.</li>
+            <li><strong>Phân tách miền ký Ed25519:</strong> <code>MINIVOTING-V1/{TX,PROPOSE,PREPARE,COMMIT} || 0x00 || canonical_bytes(...)</code> — chống dùng lại chữ ký chéo pha/chain.</li>
+            <li><strong>Khóa chéo ngôn ngữ:</strong> <code>docs/fixtures/wire-v1.json</code> kiểm đồng thời Python &amp; Node.js (<code>verify-wire-v1.mjs</code>).</li>
+          </ul>
+        </div>
+        <div class="card blue">
+          <h3>Thực thi, Mempool &amp; Recovery</h3>
+          <ul>
+            <li><code>execute_block()</code> tuần tự thuần trên bản sao snapshot: kiểm <code>amount</code>, <code>nonce</code>, số dư, chống tiêu đúp <code>T07</code>.</li>
+            <li><code>Mempool</code> giới hạn 1 tx chờ/sender, TTL 300 s, không cập nhật số dư trước <code>COMMIT</code>.</li>
+            <li><code>verify_snapshot_integrity()</code> phát hiện sửa trực tiếp DB cục bộ (<code>T26 → SAFETY_HALT</code>).</li>
+            <li><code>src/core/workload.py</code> sinh workload xác định theo seed và phân biệt <code>invalid_input</code> với <code>system_error</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="footer"><span>TV1 · @CaoDucDao · PR #30, #36, #37, #39, #42</span><span>Slide 4 / 12</span></div>
+  </section>
+
+  <!-- Slide 5: TV2 Consensus -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">4. Module TV2 · Đồng thuận Ba Pha</div>
+      <h2>Giao Quorum 3/4, Persist-Before-Send &amp; Bảo vệ Safety</h2>
+    </div>
+    <div class="body">
+      <div class="grid-2">
+        <div class="card teal">
+          <h3>Toán học Quorum (n = 4, q = 3, f = 1)</h3>
+          <p style="margin-bottom:8px;">Hai tập quorum bất kỳ <code>|Q1| = |Q2| = 3</code> giao nhau:</p>
+          <p style="font-size:20px; font-weight:700; color:var(--teal); margin-bottom:8px;">|Q1 ∩ Q2| ≥ 3 + 3 − 4 = 2 ⇒ ≥ 1 node trung thực</p>
+          <p class="small">Validator trung thực không bao giờ ký 2 <code>block_hash</code> khác nhau cùng <code>(version, chain_id, height, view=0, phase)</code> → không thể tồn tại 2 <code>CommitCertificate</code> xung đột.</p>
+        </div>
+        <div class="card">
+          <h3>Bất biến cưỡng chế trong code</h3>
+          <ul>
+            <li><strong>Persist-before-send:</strong> ghi <code>height_locks</code> + <code>own_votes</code> xuống SQLite <em>trước khi</em> broadcast mạng (<code>T22</code>, <code>T29</code>).</li>
+            <li><strong>Chống đếm trùng &amp; Equivocation:</strong> 100 bản sao từ 1 sender chỉ tính 1 danh tính (<code>T12</code>); double-sign bị loại khỏi quorum và lưu bằng chứng (<code>T16</code>, <code>T17</code>).</li>
+            <li><strong>Đối chiếu 3 lớp message count:</strong> <code>39</code> HTTP request/block bình thường (<code>30 sent / 20 received</code> khi 1 follower offline) khớp 100% <code>consensus_trace</code>, <code>consensus_dispatch</code> &amp; <code>/metrics</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="footer"><span>TV2 · @germnguyen · PR #25, #32, #34, #40, #43</span><span>Slide 5 / 12</span></div>
+  </section>
+
+  <!-- Slide 6: TV3 Network, Storage, Sync -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">5. Module TV3 · Mạng, Lưu trữ &amp; Phục hồi</div>
+      <h2>Atomic SQLite, Đồng bộ Có Chứng cứ &amp; Phòng vệ Tamper</h2>
+    </div>
+    <div class="body">
+      <div class="grid-3">
+        <div class="card blue">
+          <h3>SQLite 10 bảng (ACID)</h3>
+          <p class="small"><code>WAL + synchronous=FULL</code>. <code>apply_committed_block()</code> ghi nguyên tử <code>blocks</code>, <code>certificates</code>, <code>committed_transactions</code>, <code>accounts</code>, <code>node_metadata</code> trong 1 <code>BEGIN IMMEDIATE</code>.</p>
+        </div>
+        <div class="card teal">
+          <h3>Sync tuần tự (T24, T25)</h3>
+          <p class="small"><code>BlockSyncManager</code> kéo từng height kế tiếp, tự kiểm chữ ký leader + 3/4 <code>CommitCertificate</code> và replay; <strong>bác bỏ</strong> chuỗi dài hơn nếu thiếu proof hợp lệ.</p>
+        </div>
+        <div class="card amber">
+          <h3>Startup Integrity (T26)</h3>
+          <p class="small">Kiểm tra toàn bộ chuỗi, <code>state_hash</code> và <code>committed_transactions</code> trước khi vote. Phát hiện tamper → <code>SAFETY_HALT</code> (HTTP <code>503 NODE_HALTED</code>), giữ nguyên DB để điều tra.</p>
+        </div>
+      </div>
+      <div class="card" style="margin-top:4px;">
+        <strong>FaultInjector opt-in (mặc định OFF):</strong> hỗ trợ tiêm <code>delay</code>, <code>drop</code>, <code>duplicate</code>, <code>partition 2–2 / 3–1</code> theo seed cố định để kiểm chứng <code>T18–T21</code> và thực nghiệm W5 mà không thay đổi đường chạy chuẩn.
+      </div>
+    </div>
+    <div class="footer"><span>TV3 · @pvduc05 · PR #28, #31, #38, #41, #44, #45</span><span>Slide 6 / 12</span></div>
+  </section>
+
+  <!-- Slide 7: TV4 Dashboard & Test Matrix -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">6. Module TV4 · Dashboard &amp; Kiểm thử Đúng đắn</div>
+      <h2>Giao diện Quan sát Thật &amp; Kết quả Kiểm thử Toàn hệ thống</h2>
+    </div>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card teal">
+          <div class="stat">30 / 30</div>
+          <strong>Kịch bản T01–T30</strong>
+          <div class="small">100% Pass có bằng chứng W4</div>
+        </div>
+        <div class="card blue">
+          <div class="stat blue">466</div>
+          <strong>Backend pytest</strong>
+          <div class="small">0 failed (2 opt-in live/UI)</div>
+        </div>
+        <div class="card teal">
+          <div class="stat">16 / 16</div>
+          <strong>Frontend tests</strong>
+          <div class="small">ESLint sạch · Vite build OK</div>
+        </div>
+        <div class="card blue">
+          <div class="stat blue">0 / 0</div>
+          <strong>Fork / Divergence</strong>
+          <div class="small">Qua mọi test &amp; 27 lượt W5</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Nguyên tắc Dashboard (<code>frontend/</code> — 6 màn hình)</h3>
+        <ul>
+          <li>Tách bạch dữ liệu live từ 4 API local với kịch bản mock; không giữ validator key hay tự chốt block.</li>
+          <li>Phân biệt rõ <code>202 accepted / pending / proposed</code> với <code>committed</code> (chỉ báo <strong>Đã chốt</strong> khi HTTP 200 trả bản ghi kèm tọa độ block).</li>
+          <li>Hiển thị chi tiết 3 chữ ký validator trong <code>CommitCertificate</code> và timeline sự kiện theo từng node.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer"><span>TV4 · @DaoNgocDinh · PR #27, #29, #33, #35, #46, #47</span><span>Slide 7 / 12</span></div>
+  </section>
+
+  <!-- Slide 8: Thực nghiệm W5 - Bảng số liệu -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">7. Thực nghiệm Hiệu năng &amp; Chịu lỗi (W5)</div>
+      <h2>Tổng hợp 27 Lượt Thực chạy trên 4 Validator Thật (<code>w5-main</code>)</h2>
+    </div>
+    <div class="body">
+      <table>
+        <thead>
+          <tr>
+            <th>Kịch bản</th><th>Nhóm</th><th class="num">Committed / 360</th><th class="num">Commit ratio</th>
+            <th class="num">TPS med (min–max)</th><th class="num">E2E p95 (ms)</th><th class="num">Consensus p95</th><th class="num">Recovery (ms)</th><th class="num">Fork/Div</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>b1</code></td><td>E1 batch 1</td><td class="num">93 (267 unf.)</td><td class="num">0.275</td><td class="num"><strong>1.92</strong> (1.67–2.08)</td><td class="num">12,183</td><td class="num">1,963</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+          <tr><td><code>b10</code></td><td>E1 batch 10</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>9.17</strong> (8.17–9.50)</td><td class="num">3,340</td><td class="num">1,547</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+          <tr><td><code>b50</code></td><td>E1 batch 50</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>9.00</strong> (8.58–9.25)</td><td class="num">2,947</td><td class="num">1,181</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+          <tr><td><code>delay100</code></td><td>E2 +100 ms</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>8.25</strong> (7.83–8.83)</td><td class="num">4,280</td><td class="num">2,248</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+          <tr><td><code>delay300</code></td><td>E2 +300 ms</td><td class="num">283 (77 unf.)</td><td class="num">0.758</td><td class="num"><strong>5.08</strong> (4.25–5.08)</td><td class="num">11,704</td><td class="num">2,425</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+          <tr><td><code>offline</code></td><td>E3 tắt node4</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>9.25</strong> (8.92–9.25)</td><td class="num">3,145</td><td class="num">1,604</td><td class="num"><strong>2,283</strong></td><td class="num">0 / 0</td></tr>
+          <tr><td><code>split22</code></td><td>E4 chia 2–2</td><td class="num">0 (360 unf.)</td><td class="num">0.000</td><td class="num"><strong>0.00</strong> (0.00–0.00)</td><td class="num">—</td><td class="num">—</td><td class="num"><strong>970*</strong></td><td class="num">0 / 0</td></tr>
+          <tr><td><code>split31</code></td><td>E4 chia 3–1</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>9.42</strong> (9.25–9.58)</td><td class="num">2,168</td><td class="num">969</td><td class="num"><strong>4,212</strong></td><td class="num">0 / 0</td></tr>
+          <tr><td><code>duplicate</code></td><td>E5 lặp phiếu</td><td class="num">360</td><td class="num">1.000</td><td class="num"><strong>7.75</strong> (7.58–9.08)</td><td class="num">2,917</td><td class="num">2,093</td><td class="num">—</td><td class="num">0 / 0</td></tr>
+        </tbody>
+      </table>
+      <p class="small">Commit <code>7354c8d</code> (<code>dirty: false</code>), Windows 11, Ryzen 7 6800H, 120 tx/lượt @ 10 tx/s, 3 lượt/cấu hình. *<code>970 ms</code> là thời gian thoát <code>STALLED</code> chốt block đầu tiên sau nối mạng (xả hết 120 tx ~6.0–8.5 s).</p>
+    </div>
+    <div class="footer"><span>Dữ liệu thô: experiments/runs/w5-main/ · Verifier exit 0</span><span>Slide 8 / 12</span></div>
+  </section>
+
+  <!-- Slide 9: Biểu đồ Hiệu năng -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">8. Biểu đồ Tái lập từ CSV Thô</div>
+      <h2>Thông lượng (TPS) &amp; Độ trễ Đầu cuối (p95) theo Batch và Độ trễ</h2>
+    </div>
+    <div class="body" style="align-items:center;">
+      <img class="fig" src="../../experiments/runs/w5-main/report/performance.svg" alt="Biểu đồ TPS và p95 theo batch và độ trễ">
+      <div class="grid-2" style="width:100%;">
+        <div class="card teal"><p class="small"><strong>Batching (E1):</strong> Gom 10 tx/block tăng thông lượng gần <strong>4.8×</strong> (1.92 → 9.17 TPS) và giảm <code>p95</code> <strong>3.6×</strong> nhờ chia sẻ chi phí 3 pha + SQLite fsync.</p></div>
+        <div class="card amber"><p class="small"><strong>Độ trễ mạng (E2):</strong> Ở +300 ms/chặng, <code>consensus_p95</code> đạt 2.42 s, kích hoạt retry <code>PREPARE</code> và làm tụt thông lượng còn 5.08 TPS (77/360 unfinished).</p></div>
+      </div>
+    </div>
+    <div class="footer"><span>Nguồn: experiments/runs/w5-main/report/performance.svg</span><span>Slide 9 / 12</span></div>
+  </section>
+
+  <!-- Slide 10: Biểu đồ Quorum & Phục hồi -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">9. Biểu đồ Chịu lỗi &amp; Phục hồi</div>
+      <h2>Số Node Hoạt động, Nhóm Leader &amp; Ngưỡng Quorum Cố định</h2>
+    </div>
+    <div class="body" style="align-items:center;">
+      <img class="fig" src="../../experiments/runs/w5-main/report/quorum.svg" alt="Timeline số node hoạt động và nhóm leader">
+      <div class="grid-3" style="width:100%;">
+        <div class="card teal"><p class="small"><strong>offline (node4 tắt):</strong> 3/4 vẫn chốt 9.25 TPS; node4 bật lại catch-up trong <strong>2.28 s</strong>.</p></div>
+        <div class="card amber"><p class="small"><strong>split22 (2–2):</strong> Dưới quorum → <strong>0 COMMIT</strong>, giữ Safety tuyệt đối; nối lại thoát <code>STALLED</code> sau <strong>970 ms</strong>.</p></div>
+        <div class="card blue"><p class="small"><strong>split31 (3–1):</strong> Nhóm 3 chốt 9.42 TPS; node4 nối lại đồng bộ toàn bộ block thiếu trong <strong>4.21 s</strong>.</p></div>
+      </div>
+    </div>
+    <div class="footer"><span>Nguồn: experiments/runs/w5-main/report/quorum.svg</span><span>Slide 10 / 12</span></div>
+  </section>
+
+  <!-- Slide 11: Kịch bản Demo 10 phút -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">10. Kịch bản Demo Trực tiếp</div>
+      <h2>Lộ trình Demo 10 Phút trên 4 Tiến trình Thật</h2>
+    </div>
+    <div class="body">
+      <table>
+        <thead>
+          <tr><th>Mốc</th><th>Nội dung trình diễn</th><th>Phụ trách</th><th>Bằng chứng trực tiếp</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>0:00–1:00</code></td><td>Kiến trúc 4 node, genesis chung, DB/keys tách biệt</td><td>TV1</td><td><code>status-nodes.ps1</code>, 4 PID <code>8001–8004</code></td></tr>
+          <tr><td><code>1:00–3:00</code></td><td>Gửi giao dịch ký Ed25519 → 3 pha → chốt sổ</td><td>TV2</td><td>3 chữ ký <code>COMMIT</code>, 4 node cùng <code>tip_hash</code></td></tr>
+          <tr><td><code>3:00–4:00</code></td><td>Giao dịch sai chữ ký / replay không trừ tiền lần 2</td><td>TV1</td><td><code>422 INVALID_SIGNATURE</code> / idempotent</td></tr>
+          <tr><td><code>4:00–6:30</code></td><td>Tắt <code>node4</code> → 3 node chốt → bật lại catch-up</td><td>TV3</td><td><code>node4</code> tự sync block thiếu khớp <code>state_hash</code></td></tr>
+          <tr><td><code>6:30–8:00</code></td><td>Dưới quorum (2 node / partition 2–2)</td><td>TV2 &amp; TV4</td><td><code>202 pending</code>, <code>STALLED</code>, không hạ quorum</td></tr>
+          <tr><td><code>8:00–10:00</code></td><td>Phiếu lặp, giới hạn leader &amp; kết quả thực nghiệm W5</td><td>TV2 &amp; TV4</td><td>Biểu đồ SVG, <code>0</code> fork/divergence, giới hạn trung thực</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="footer"><span>Chi tiết lệnh &amp; dự phòng: docs/demo/w6-demo-script.md</span><span>Slide 11 / 12</span></div>
+  </section>
+
+  <!-- Slide 12: Kết luận & Hướng mở rộng -->
+  <section class="slide">
+    <div>
+      <div class="eyebrow">11. Kết luận &amp; Hướng phát triển</div>
+      <h2>Tổng kết Đạt được, Giới hạn Bản lõi &amp; Lộ trình Mở rộng</h2>
+    </div>
+    <div class="body">
+      <div class="grid-2">
+        <div class="card teal">
+          <h3>Đã đạt được</h3>
+          <ul>
+            <li>Hoàn thiện toàn bộ bản lõi 4 validator thật qua <strong>22 PR đã merge</strong>, <strong>466 Python tests</strong> + <strong>16 Frontend tests</strong> xanh, <strong>30/30 T01–T30 Pass</strong>.</li>
+            <li>Chứng thực thực nghiệm <strong>0 fork / 0 state divergence</strong> qua 27 lượt chạy (3.240 giao dịch) có dữ liệu thô tái lập.</li>
+            <li>Cài đặt &amp; vận hành an toàn từ checkout sạch trên Windows/Linux.</li>
+          </ul>
+        </div>
+        <div class="card amber">
+          <h3>Giới hạn &amp; Hướng mở rộng</h3>
+          <ul>
+            <li><strong>Giới hạn bản lõi:</strong> leader cố định <code>node1</code> (không View Change), ngưỡng <code>f ≤ 1</code>, đo hiệu năng trên 1 laptop (IPv4 loopback).</li>
+            <li><strong>Mở rộng đề xuất:</strong> giao thức <code>VIEW-CHANGE</code> / <code>NEW-VIEW</code> có chứng cứ <code>PreparedCertificate</code> &amp; lưu bền vững <code>view</code>; Merkle proof; triển khai Docker/LAN đa máy.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="card blue" style="text-align:center; padding:12px;">
+        <strong>Cảm ơn thầy/cô và hội đồng đã lắng nghe!</strong> — Sẵn sàng trả lời câu hỏi bảo vệ.
+      </div>
+    </div>
+    <div class="footer"><span>BlockChain MiniVoting · Nhóm 4</span><span>Slide 12 / 12</span></div>
+  </section>
+
+</div>
+
+<div class="controls">
+  <button id="prev">← Trước</button>
+  <span id="counter">1 / 12</span>
+  <button id="next">Sau →</button>
+  <button onclick="window.print()">In / Xuất PDF</button>
+</div>
+
+<script>
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const counter = document.getElementById("counter");
+  let idx = 0;
+  function show(n) {
+    idx = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach((s, i) => s.classList.toggle("active", i === idx));
+    counter.textContent = `${idx + 1} / ${slides.length}`;
+  }
+  document.getElementById("prev").onclick = () => show(idx - 1);
+  document.getElementById("next").onclick = () => show(idx + 1);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); show(idx + 1); }
+    if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); show(idx - 1); }
+    if (e.key === "Home") show(0);
+    if (e.key === "End") show(slides.length - 1);
+  });
+</script>
+</body>
+</html>
