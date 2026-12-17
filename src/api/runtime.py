@@ -43,7 +43,7 @@ from src.consensus.observation import SystemClock
 from src.consensus.service import ConsensusNodeService
 from src.consensus.types import ClockPort, ConsensusState
 from src.consensus.verification import verify_certificate, verify_proposal, verify_vote
-from src.core.canonical import parse_strict_json
+from src.core.canonical import canonical_bytes, parse_strict_json
 from src.core.execution import (
     ChainContext as CoreChainContext,
 )
@@ -65,7 +65,7 @@ from src.network.peer_ingress import PeerIngressError, PeerIngressHandler, PeerI
 from src.network.sync import BlockSyncManager, SyncResult
 from src.network.transport import HttpPeerTransport
 from src.storage.errors import StorageBusyError, StorageError
-from src.storage.repository import NodeStorage
+from src.storage.repository import NodeStorage, compute_accounts_state_hash
 from src.storage.types import ApplyResult
 
 logger = logging.getLogger(__name__)
@@ -539,9 +539,13 @@ class NodeRuntime:
             if bundle.genesis_row is None:
                 raise CoreValidationError("CORRUPTED_LEDGER", "missing genesis row at height 0")
             genesis_stored = parse_strict_json(bundle.genesis_row.block_json.encode("utf-8"))
+            expected_genesis_state_hash = compute_accounts_state_hash(
+                self.genesis_record.genesis.accounts
+            )
             if (
                 bundle.genesis_row.block_hash != self.genesis_record.genesis_hash
                 or bundle.genesis_row.prev_hash != self.genesis_record.genesis.prev_hash
+                or bundle.genesis_row.state_hash != expected_genesis_state_hash
                 or bundle.genesis_row.proposer_id is not None
                 or bundle.genesis_row.timestamp_ms is not None
                 or bundle.genesis_row.tx_list_hash is not None
@@ -564,6 +568,7 @@ class NodeRuntime:
 
             raw_blocks: list[dict[str, Any]] = []
             expected_tx_tuples: list[tuple[str, int, str, int]] = []
+            expected_tx_by_pos: dict[tuple[int, int], tuple[str, dict[str, Any]]] = {}
 
             for expected_height, row in enumerate(bundle.block_rows, start=1):
                 if row.height != expected_height:
@@ -634,6 +639,10 @@ class NodeRuntime:
                     expected_tx_tuples.append(
                         (str(tx["tx_id"]), expected_height, checked_prop["block_hash"], tx_idx)
                     )
+                    expected_tx_by_pos[(expected_height, tx_idx)] = (
+                        checked_prop["block_hash"],
+                        tx,
+                    )
 
             # Preserve exact stored state_hash from SQLite node_metadata (DO NOT recompute
             # via from_accounts) so tampering either accounts OR node_metadata.state_hash is caught.
@@ -659,6 +668,38 @@ class NodeRuntime:
                     "CORRUPTED_LEDGER",
                     "committed_transactions index does not match replayed committed blocks",
                 )
+
+            if len(bundle.committed_tx_rows) != len(expected_tx_tuples):
+                raise CoreValidationError(
+                    "CORRUPTED_LEDGER",
+                    "committed_transactions row count does not match replayed committed blocks",
+                )
+            for tx_row in bundle.committed_tx_rows:
+                expected_entry = expected_tx_by_pos.get((tx_row.height, tx_row.tx_index))
+                if expected_entry is None:
+                    raise CoreValidationError(
+                        "CORRUPTED_LEDGER",
+                        f"unexpected committed_transactions entry at "
+                        f"({tx_row.height}, {tx_row.tx_index})",
+                    )
+                expected_block_hash, expected_tx = expected_entry
+                if tx_row.block_hash != expected_block_hash or tx_row.tx_id != str(
+                    expected_tx["tx_id"]
+                ):
+                    raise CoreValidationError(
+                        "CORRUPTED_LEDGER",
+                        f"committed_transactions key mismatch at "
+                        f"({tx_row.height}, {tx_row.tx_index})",
+                    )
+                stored_tx = parse_strict_json(tx_row.tx_json.encode("utf-8"))
+                if not isinstance(stored_tx, dict) or canonical_bytes(stored_tx) != canonical_bytes(
+                    expected_tx
+                ):
+                    raise CoreValidationError(
+                        "CORRUPTED_LEDGER",
+                        f"committed_transactions.tx_json mismatch at height {tx_row.height} "
+                        f"tx_index {tx_row.tx_index}",
+                    )
 
             # Verify durable recovery state for target_height before rebroadcasting any vote.
             recovery = self.storage.load_recovery_state()

@@ -2631,3 +2631,238 @@ def test_p2_t26_tampered_blocks_timestamp_ms_triggers_safety_halt(tmp_path: Path
         assert rt_genesis_tampered.consensus.engine.state == ConsensusState.SAFETY_HALT
         assert client.get("/health").json()["consensus_ready"] is False
         assert client.get("/status").status_code == 503
+
+
+def test_p2_t26_tampered_genesis_state_hash_triggers_safety_halt(tmp_path: Path) -> None:
+    """P2 T26: Tampering blocks.state_hash at height 0 must halt node4 even after height 1."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id="minivoting-w4-t26-gen-state")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    _b1, fin1, _b2, fin2 = _build_two_finalized_blocks(env_cfg)
+    fin1_model = FinalizedBlock.model_validate(fin1)
+
+    # Control 1: intact DB at height 0 starts cleanly.
+    rt_h0 = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_h0)) as client:
+        assert rt_h0.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert client.get("/health").json()["consensus_ready"] is True
+        r_st0 = client.get("/status")
+        assert r_st0.status_code == 200
+        assert r_st0.json()["committed_height"] == 0
+
+        # Commit block 1 (mutating account balances/nonces at tip).
+        resp_apply = rt_h0.peer_ingress.handle_finalized(fin1_model)
+        assert resp_apply.receipt.outcome == "applied"
+
+    # Control 2: intact DB at height 1 (after balances changed) restarts cleanly.
+    rt_h1_ok = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_h1_ok)) as client:
+        assert rt_h1_ok.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert client.get("/health").json()["consensus_ready"] is True
+        r_st1 = client.get("/status")
+        assert r_st1.status_code == 200
+        assert r_st1.json()["committed_height"] == 1
+
+    # Tamper ONLY blocks.state_hash at height 0; leave node_metadata, accounts & block 1 intact.
+    db_path = cluster_cfg.get_node("node4").db_path
+    conn = sqlite3.connect(db_path)
+    try:
+        cur = conn.execute(
+            "UPDATE blocks SET state_hash = lower(hex(zeroblob(32))) WHERE height = 0"
+        )
+        assert cur.rowcount == 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    rt_tampered = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_tampered)) as client:
+        assert rt_tampered.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_tampered.halt_reason is not None
+        assert "CORRUPTED_LEDGER" in rt_tampered.halt_reason
+        assert client.get("/health").json()["consensus_ready"] is False
+
+        r_status = client.get("/status")
+        assert r_status.status_code == 503
+        assert r_status.json()["detail"]["code"] == "NODE_HALTED"
+        assert client.get("/blocks").status_code == 503
+
+        r_prop = client.post(
+            "/peer/propose",
+            content=canonical_bytes(fin2["proposal"]),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_prop.status_code == 503
+        assert r_prop.json()["detail"]["code"] == "NODE_HALTED"
+        assert rt_tampered.storage.get_own_signed_vote(2, "PREPARE") is None
+
+
+@pytest.mark.parametrize(
+    "tamper_mode",
+    [
+        "empty_object",
+        "malformed_json",
+        "mutated_amount",
+        "swapped_two_txs_in_same_block",
+    ],
+)
+def test_p2_t26_tampered_committed_tx_json_triggers_safety_halt(
+    tmp_path: Path,
+    tamper_mode: str,
+) -> None:
+    """P2 T26: Tampering committed_transactions.tx_json must trigger SAFETY_HALT on startup."""
+    env_cfg = _setup_cluster_files(tmp_path, chain_id=f"minivoting-w4-t26-tx-{tamper_mode[:8]}")
+    cluster_cfg = _fast_cluster_config(
+        env_cfg["config_path"],
+        proposal_timeout_s=5.0,
+        stalled_probe_interval_s=10.0,
+    )
+    core_ctx = ChainContext.from_genesis_record(env_cfg["genesis_record"])
+    consensus_ctx = ConsensusChainContext.from_genesis_record(env_cfg["genesis_record"])
+    alice_priv, _ = env_cfg["wallets"]["alice"]
+    bob_priv, bob_addr = env_cfg["wallets"]["bob"]
+    _, carol_addr = env_cfg["wallets"]["carol"]
+
+    snap0 = LedgerSnapshot.genesis(core_ctx)
+    tx0 = build_signed_transaction(
+        alice_priv, chain_id=env_cfg["chain_id"], recipient=bob_addr, amount=15, nonce=1
+    )
+    tx1 = build_signed_transaction(
+        bob_priv, chain_id=env_cfg["chain_id"], recipient=carol_addr, amount=10, nonce=1
+    )
+    block1_txs = [tx0, tx1] if tamper_mode == "swapped_two_txs_in_same_block" else [tx0]
+    b1 = build_block(snap0, block1_txs, core_ctx, timestamp_ms=1_763_784_000_000)
+    fin1 = _make_signed_finalized_block(
+        block=b1,
+        validator_priv=env_cfg["validator_priv"],
+        signers=("node1", "node2", "node3"),
+        consensus_ctx=consensus_ctx,
+    )
+
+    from src.core.execution import execute_block
+
+    exec1 = execute_block(snap0, block1_txs, core_ctx)
+    snap1 = LedgerSnapshot(
+        committed_height=1,
+        tip_hash=b1["block_hash"],
+        state_hash=exec1.state_hash,
+        accounts=tuple(exec1.accounts),
+    )
+    tx_next = build_signed_transaction(
+        alice_priv, chain_id=env_cfg["chain_id"], recipient=carol_addr, amount=5, nonce=2
+    )
+    b2 = build_block(snap1, [tx_next], core_ctx, timestamp_ms=1_763_784_002_000)
+    prop2 = make_signed_proposal(
+        context=consensus_ctx,
+        block=b2,
+        private_key_hex=env_cfg["validator_priv"]["node1"],
+    )
+
+    # Commit valid block 1 on node4.
+    rt_init = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_init)) as client:
+        resp_apply = rt_init.peer_ingress.handle_finalized(FinalizedBlock.model_validate(fin1))
+        assert resp_apply.receipt.outcome == "applied"
+        r_blk1 = client.get("/blocks/1")
+        assert r_blk1.status_code == 200
+        stored_block_txs = r_blk1.json()["proposal"]["block"]["transactions"]
+
+    # Control: intact DB (single-tx and multi-tx) restarts cleanly.
+    rt_ok = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_ok)) as client:
+        assert rt_ok.consensus.engine.state == ConsensusState.WAIT_PROPOSAL
+        assert client.get("/health").json()["consensus_ready"] is True
+        assert client.get("/status").status_code == 200
+
+    # Tamper ONLY committed_transactions.tx_json while keeping keys & signed block untouched.
+    db_path = cluster_cfg.get_node("node4").db_path
+    conn = sqlite3.connect(db_path)
+    try:
+        if tamper_mode == "empty_object":
+            cur = conn.execute(
+                "UPDATE committed_transactions SET tx_json = '{}' WHERE height = 1 AND tx_index = 0"
+            )
+            assert cur.rowcount == 1
+        elif tamper_mode == "malformed_json":
+            cur = conn.execute(
+                "UPDATE committed_transactions SET tx_json = '{broken' "
+                "WHERE height = 1 AND tx_index = 0"
+            )
+            assert cur.rowcount == 1
+        elif tamper_mode == "mutated_amount":
+            mutated = dict(stored_block_txs[0])
+            mutated["amount"] = int(mutated["amount"]) + 1
+            cur = conn.execute(
+                "UPDATE committed_transactions SET tx_json = ? WHERE height = 1 AND tx_index = 0",
+                (canonical_bytes(mutated).decode("utf-8"),),
+            )
+            assert cur.rowcount == 1
+        elif tamper_mode == "swapped_two_txs_in_same_block":
+            tx0_json = canonical_bytes(stored_block_txs[0]).decode("utf-8")
+            tx1_json = canonical_bytes(stored_block_txs[1]).decode("utf-8")
+            cur0 = conn.execute(
+                "UPDATE committed_transactions SET tx_json = ? WHERE height = 1 AND tx_index = 0",
+                (tx1_json,),
+            )
+            cur1 = conn.execute(
+                "UPDATE committed_transactions SET tx_json = ? WHERE height = 1 AND tx_index = 1",
+                (tx0_json,),
+            )
+            assert cur0.rowcount == 1 and cur1.rowcount == 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    rt_tampered = NodeRuntime.create(
+        node_id="node4",
+        private_key_hex=env_cfg["validator_priv"]["node4"],
+        genesis_record=env_cfg["genesis_record"],
+        cluster_config=cluster_cfg,
+    )
+    with TestClient(create_app(runtime=rt_tampered)) as client:
+        assert rt_tampered.consensus.engine.state == ConsensusState.SAFETY_HALT
+        assert rt_tampered.halt_reason is not None
+        assert "CORRUPTED_LEDGER" in rt_tampered.halt_reason
+        assert client.get("/health").json()["consensus_ready"] is False
+
+        r_status = client.get("/status")
+        assert r_status.status_code == 503
+        assert r_status.json()["detail"]["code"] == "NODE_HALTED"
+        assert client.get("/blocks/1").status_code == 503
+
+        r_prop = client.post(
+            "/peer/propose",
+            content=canonical_bytes(prop2),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_prop.status_code == 503
+        assert r_prop.json()["detail"]["code"] == "NODE_HALTED"
+        assert rt_tampered.storage.get_own_signed_vote(2, "PREPARE") is None

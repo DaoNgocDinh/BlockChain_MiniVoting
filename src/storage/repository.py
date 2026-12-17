@@ -57,6 +57,7 @@ from src.storage.types import (
     LedgerSnapshot,
     RecoveryState,
     StoredBlockRow,
+    StoredCommittedTxRow,
     TxIndexRecord,
 )
 
@@ -691,7 +692,7 @@ class NodeStorage:
 
             tx_rows = conn.execute(
                 """
-                SELECT tx_id, height, block_hash, tx_index
+                SELECT tx_id, height, block_hash, tx_index, tx_json
                 FROM committed_transactions
                 WHERE chain_id = ?
                 ORDER BY height ASC, tx_index ASC
@@ -707,12 +708,23 @@ class NodeStorage:
                 )
                 for row in tx_rows
             )
+            committed_tx_rows = tuple(
+                StoredCommittedTxRow(
+                    tx_id=str(row["tx_id"]),
+                    height=int(row["height"]),
+                    block_hash=str(row["block_hash"]),
+                    tx_index=int(row["tx_index"]),
+                    tx_json=str(row["tx_json"]) if row["tx_json"] is not None else "",
+                )
+                for row in tx_rows
+            )
 
             return LedgerIntegrityBundle(
                 snapshot=snapshot,
                 genesis_row=genesis_row,
                 block_rows=tuple(block_rows),
                 committed_tx_records=committed_tx_records,
+                committed_tx_rows=committed_tx_rows,
             )
 
     def list_equivocations(self, height: int | None = None) -> list[EquivocationRecord]:

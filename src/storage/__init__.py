@@ -17,6 +17,7 @@ from src.storage.types import (
     LedgerSnapshot,
     RecoveryState,
     StoredBlockRow,
+    StoredCommittedTxRow,
     TxIndexRecord,
 )
 
@@ -35,6 +36,7 @@ __all__ = [
     "StorageNotFoundError",
     "StorageUnavailableError",
     "StoredBlockRow",
+    "StoredCommittedTxRow",
     "TxIndexRecord",
     "compute_accounts_state_hash",
 ]

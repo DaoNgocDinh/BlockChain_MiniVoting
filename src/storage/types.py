@@ -101,6 +101,17 @@ class StoredBlockRow:
 
 
 @dataclass(frozen=True)
+class StoredCommittedTxRow:
+    """Raw persisted row from committed_transactions including tx_json for startup checks."""
+
+    tx_id: str
+    height: int
+    block_hash: str
+    tx_index: int
+    tx_json: str
+
+
+@dataclass(frozen=True)
 class LedgerIntegrityBundle:
     """Consistent read snapshot of ledger state, blocks, and tx index for replay (T26)."""
 
@@ -108,3 +119,4 @@ class LedgerIntegrityBundle:
     genesis_row: StoredBlockRow | None
     block_rows: tuple[StoredBlockRow, ...]
     committed_tx_records: tuple[TxIndexRecord, ...]
+    committed_tx_rows: tuple[StoredCommittedTxRow, ...] = ()
