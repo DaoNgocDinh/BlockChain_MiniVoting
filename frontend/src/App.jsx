@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { nodes, parseSignedTransaction, request as liveRequest } from './api'
 import { createMockApi, mockExamples, mockScenarios } from './mockApi'
-import { isCommitCertificate, isConsensusView } from './voteView'
-import { screens, txStates } from './wireframe'
+import { lookupCopy, nodeSignal } from './observation'
+import { isCommitCertificate, isConsensusView, isProposal } from './voteView'
+import { screens } from './wireframe'
 
 const hashPattern = /^[0-9a-f]{64}$/
 const pageSize = 20
@@ -94,19 +95,17 @@ function Result({ result, children }) {
   return children(result.data)
 }
 
-function NodeCard({ request, nodeId, index, interval, onOpenTimeline }) {
+function NodeCard({ request, nodeId, interval, onOpenTimeline }) {
   const health = useQuery(request, nodeId, '/health', interval).result
   const status = useQuery(request, nodeId, '/status', interval).result
-  const data = health?.error ? null : status?.data
-  const connectionLost = ['OFFLINE', 'TIMEOUT', 'HTTP_502', 'HTTP_504'].includes(health?.error)
-  const healthLabel = !health ? 'Đang kiểm tra' : health.data ? 'API phản hồi'
-    : connectionLost ? 'Mất kết nối' : 'Không đọc được health'
-  return <article className="node">
-    <h2>{nodeId}<span className="port">:{8001 + index}</span></h2>
-    <p role="status" className={`badge ${health?.data ? 'good' : 'neutral'}`}>{healthLabel}</p>
+  const [label, tone] = nodeSignal(health, status)
+  const data = health?.data && tone !== 'offline' ? status?.data : null
+  return <article className="node" data-signal={tone}>
+    <h2>{nodeId}<span className="port">/api/{nodeId}</span></h2>
+    <p role="status" className={`badge ${tone}`}>{label}</p>
     <Fields rows={[
       ['Leader', data?.leader_id],
-      ['Consensus ready', health?.data ? String(health.data.consensus_ready) : null],
+      ['Consensus ready', health?.data && tone !== 'offline' ? String(health.data.consensus_ready) : null],
       ['Trạng thái', health?.error ? null : data?.consensus_state ?? status?.error ?? 'Đang tải…'],
       ['Pha', data?.phase],
       ['Đồng bộ', data?.sync_state],
@@ -115,7 +114,7 @@ function NodeCard({ request, nodeId, index, interval, onOpenTimeline }) {
       ['Quan sát lúc', formatTime(data?.observed_at_ms)],
     ]} />
     {health?.error && <small>{health.error}</small>}
-    {data?.consensus_state === 'STALLED' && <p>Node đang chờ đủ phiếu hợp lệ.</p>}
+    {tone === 'sync' && <p>Số liệu có thể chậm hơn các node khác.</p>}
     <Hash label="Tip hash" value={data?.tip_hash} />
     <button type="button" onClick={() => onOpenTimeline(nodeId)} aria-label={`Xem phiếu của ${nodeId}`}>
       Xem phiếu
@@ -131,7 +130,7 @@ function Network({ request, mock, onOpenTimeline }) {
       <button type="button" onClick={() => refresh((current) => current + 1)}>Kiểm tra lại</button>
     </div>
     <div className="nodes" key={version}>
-      {nodes.map((id, index) => <NodeCard key={id} request={request} nodeId={id} index={index}
+      {nodes.map((id) => <NodeCard key={id} request={request} nodeId={id}
         interval={mock ? 0 : liveRefreshMs} onOpenTimeline={onOpenTimeline} />)}
     </div>
   </>
@@ -156,6 +155,15 @@ function LookupForm({ label, initial = '', onLookup }) {
     <button type="submit">Tra cứu</button>
     {error && <p role="alert" className="input-error">{error}</p>}
   </form>
+}
+
+function PendingRound({ request, nodeId, mock }) {
+  const { result } = useQuery(request, nodeId, '/status', mock ? 0 : liveRefreshMs)
+  if (!result) return null
+  if (result.error) return <ErrorMessage result={result} />
+  const [label, tone] = nodeSignal(null, result)
+  if (tone === 'neutral') return null
+  return <p className={`badge ${tone}`}>{nodeId} · {label} · {result.data.consensus_state}</p>
 }
 
 function Transaction({ request, nodeId, mock }) {
@@ -184,15 +192,16 @@ function Transaction({ request, nodeId, mock }) {
         }}>{label}</button>)}
       </div>}
       {txId && <Result result={result}>{(data) => {
-        const hasCommittedRecord = data.status !== 'committed' || (
-          Number.isSafeInteger(data.height) && data.height > 0 && hashPattern.test(data.block_hash ?? '')
-        )
-        const copy = Object.hasOwn(txStates, data.status) ? txStates[data.status] : null
-        if (data.tx_id !== txId || !copy || !hasCommittedRecord) {
+        const copy = lookupCopy(result, nodeId, txId)
+        if (!copy) {
           return <ErrorMessage result={{ error: 'INVALID_RESPONSE' }} />
         }
         return <>
-          <div className="notice" role="status"><strong>{copy[0]}</strong><p>{copy[1]}</p></div>
+          <div className="notice" role="status" data-tx-state={data.status}>
+            <strong>{copy[0]}</strong><p>{copy[1]}</p>
+            {['pending', 'proposed'].includes(data.status) &&
+              <PendingRound request={request} nodeId={nodeId} mock={mock} />}
+          </div>
           <Fields rows={[
             ['Node nguồn', data.observed_node_id], ['Mã giao dịch', data.tx_id],
             ['Height', data.height], ['Lý do', data.reason],
@@ -233,6 +242,7 @@ function Wallet({ request, nodeId, mock, onLookup }) {
         setResult({ error: 'INVALID_RESPONSE' })
       } else {
         setResult(response)
+        if (response.data) onLookup(response.data.tx_id)
       }
     } finally {
       setBusy(false)
@@ -267,7 +277,7 @@ function Wallet({ request, nodeId, mock, onLookup }) {
     {result?.data && <div className="notice" aria-live="polite">
       <strong>{result.data.admission === 'accepted' ? 'Node đã tiếp nhận' : 'Node đã biết mã giao dịch'}
         {' · HTTP '}{result.status}</strong>
-      <p>Tra cứu giao dịch để xác nhận trạng thái trên sổ cái.</p>
+      <p>Biên nhận lúc gửi. Xem kết quả tra cứu phía trên để biết giao dịch đã chốt hay chưa.</p>
       <p>Node tiếp nhận <strong>{result.data.observed_node_id}</strong></p>
       <p className="long-value"><code>{result.data.tx_id}</code></p>
       <button type="button" onClick={() => onLookup(result.data.tx_id)}>Tra cứu giao dịch vừa gửi</button>
@@ -360,8 +370,7 @@ function BlockDetail({ request, nodeId, height, onPick, certificateOnly = false 
       }
       const proposal = data.proposal
       const block = proposal?.block
-      if (block?.header?.height !== height || proposal?.height !== height
-          || proposal.block_hash !== block.block_hash || !Array.isArray(block.transactions)
+      if (!isProposal(proposal, height, block?.block_hash) || !Array.isArray(block.transactions)
           || !isCommitCertificate(data.certificate, {
             height,
             blockHash: block.block_hash,

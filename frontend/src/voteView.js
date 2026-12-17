@@ -23,7 +23,7 @@ function hasRoundContext(value, height, blockHash) {
     && value.block_hash === blockHash
 }
 
-function isProposal(proposal, height, blockHash) {
+export function isProposal(proposal, height, blockHash) {
   if (!hasRoundContext(proposal, height, blockHash) || proposal.phase !== 'PROPOSE'
       || proposal.sender_id !== 'node1' || !isSignature(proposal.signature)) return false
   const { block } = proposal

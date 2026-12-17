@@ -44,6 +44,15 @@ select { min-height: 44px; border: 1px solid #9eaeb9; border-radius: 6px; paddin
 .badge { display: inline-block; padding: 4px 8px; font-size: .7rem; font-weight: 600; border-radius: 4px; overflow-wrap: anywhere; }
 .good { color: #07533f; background: #dcefe5; }
 .neutral { color: #435866; background: #edf1f4; }
+.attention { color: #744308; background: #fff0ce; }
+.offline { color: #8c3028; background: #fce7e3; }
+.sync { color: #244b85; background: #e4efff; }
+.node[data-signal="offline"] { border-top-color: #bb5246; }
+.node[data-signal="attention"] { border-top-color: #c78525; }
+.node[data-signal="sync"] { border-top-color: #4776bd; }
+.notice[data-tx-state="committed"] { background: #e4f4eb; border-color: var(--accent); }
+.notice:is([data-tx-state="pending"], [data-tx-state="proposed"]) { background: #fff8e9; border-color: #c78525; }
+.notice[data-tx-state="rejected"] { background: #fce7e3; border-color: #bb5246; }
 .fields { margin: 24px 0; font-size: .85rem; }
 .fields > div { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(0, 2fr); gap: 16px; padding: 12px 0; border-bottom: 1px solid #e6ecef; }
 .fields dd { margin: 0; overflow-wrap: anywhere; font-family: Consolas, monospace; font-size: .8rem; }
