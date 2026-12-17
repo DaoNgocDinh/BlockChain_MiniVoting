@@ -1,7 +1,7 @@
 # Chương TV4 · Dashboard và điều phối kiểm thử
 
 Tác giả: @DaoNgocDinh. Review TV3 về API, TV2 về diễn giải consensus.
-Trạng thái W1: đã có wireframe để review, chưa tích hợp ledger/consensus thật.
+Phạm vi W4 gồm giao diện theo dõi trạng thái và kiểm thử trên cụm cục bộ bốn node.
 
 ## Thiết kế và cài đặt W1
 
@@ -10,14 +10,23 @@ hiển thị nguồn node/thời điểm, accepted/pending/proposed/committed/re
 snapshot tài khoản đã chốt, signer/certificate và timeline outcomes.
 Frontend chỉ quan sát; không giữ validator key, ký phiếu hoặc chốt block.
 
-## Phần cần viết trong W2–W4
+## Quan sát giao dịch trong W2–W4
 
-API adapter theo schema được nhóm thông qua; ví/CLI của TV1, polling và xử lý
-loading/offline/503; explorer/timeline thật, giới hạn events và stale snapshots.
-Link source/commit, ảnh màn hình và kịch bản từ submit tới committed tại node nguồn.
+Ví ký bên ngoài trình duyệt. Dashboard gửi JSON một lần đến node đã chọn, giữ
+biên nhận ban đầu và tự tra cứu đúng ID tại node đó. Chỉ kết quả tra cứu HTTP 200
+có trạng thái committed, height dương và block hash hợp lệ mới hiển thị Đã chốt.
+Khi chờ đồng thuận, nhãn STALLED đến từ trạng thái node. Giao diện không suy ra
+giao dịch thất bại vì chờ lâu. Nếu node đang đồng bộ, số liệu có thể chậm hơn
+các node khác. Lỗi kết nối thay thế dữ liệu trên thẻ để tránh hiện tip cũ.
+
+Màn Vote timeline hiển thị sự kiện và chữ ký do API trả về. Dashboard kiểm tra
+cấu trúc và ngữ cảnh, còn validator và bài kiểm thử xác minh chữ ký. Hai node
+có thể có tập người ký khác nhau cho cùng một block.
 
 ## Bằng chứng và giới hạn
 
 [Ma trận](../test-matrix.md) có T01–T30, chủ trì/review và evidence yêu cầu.
-T27/T28 hiện **Not run**; demo mẫu không là bằng chứng consensus hay test T28.
-Kết quả kiểm tra W1 và ảnh UI ghi tại PR bàn giao; kết quả W3/W4 bổ sung theo run.
+[Kịch bản W4](../demo/w4-regression.md) dùng trình duyệt với API trên loopback.
+T27 kiểm tra ledger và T28 kiểm tra mất kết nối, dừng đồng thuận và khôi phục.
+Kịch bản dừng hai tiến trình khác với phân vùng mạng 2–2 ở T20. Không lấy
+chu kỳ cập nhật giao diện để tính độ trễ đồng thuận.

@@ -276,6 +276,9 @@ def test_t28_dashboard_below_quorum_then_commit(cluster, tmp_path):
         page.get_by_role("button", name="Vote timeline", exact=True).click()
         page.get_by_role("button", name="Xem height đã chốt · 1").click()
         page.get_by_role("heading", name="Certificate COMMIT").wait_for()
+        # The current round and the historical round must not retain two forms.
+        height_input = page.get_by_label("Height", exact=True)
+        assert height_input.count() == 1 and height_input.input_value() == "1"
         view = read(client, leader + "/consensus/1")
         log_event(out, consensus=view)
         signers = view["certificate"]["signatures"]

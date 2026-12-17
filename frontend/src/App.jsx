@@ -469,7 +469,9 @@ function RoundView({ request, nodeId, height, interval }) {
         <Fields rows={[
           ['Node nguồn', round.node_id], ['Trạng thái', round.consensus_state], ['Pha', round.phase],
           ['Height đã chốt', round.committed_height], ['Quan sát lúc', formatTime(round.observed_at_ms)],
-          ['PREPARE hợp lệ', `${round.prepare_count}/3 · ${data.prepare_voter_ids.join(', ') || '—'}`],
+          ['PREPARE hợp lệ', round.height <= round.committed_height && round.prepare_count === 0
+            ? 'Không có dữ liệu phiếu PREPARE lịch sử'
+            : `${round.prepare_count}/3 · ${data.prepare_voter_ids.join(', ') || '—'}`],
           ['COMMIT hợp lệ', `${round.commit_count}/3 · ${data.commit_voter_ids.join(', ') || '—'}`],
         ]} />
         <Hash value={round.proposal_hash} />
@@ -488,7 +490,7 @@ function Timeline({ request, nodeId, mock }) {
   const committed = result?.data?.committed_height
   const height = selectedHeight ?? (isUInt(current) && current > 0 ? current : null)
   return <section className="panel" aria-label="Vote timeline">
-    <HeightForm key={height} height={height} min={1} onPick={setHeight} />
+    <HeightForm key={`height-${height}`} height={height} min={1} onPick={setHeight} />
     <div className="actions">
       {selectedHeight !== null && <button type="button" onClick={() => setHeight(null)}>
         Theo dõi round hiện tại

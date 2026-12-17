@@ -25,7 +25,7 @@ export function nodeSignal(health, status) {
 export function lookupCopy(result, nodeId, txId) {
   const tx = result?.data
   if (result?.status !== 200 || !tx || tx.observed_node_id !== nodeId || tx.tx_id !== txId
-      || !Object.hasOwn(txStates, tx.status)) return null
+      || typeof tx.status !== 'string' || !Object.hasOwn(txStates, tx.status)) return null
   if (tx.status === 'committed' && (!Number.isSafeInteger(tx.height) || tx.height < 1
       || typeof tx.block_hash !== 'string' || !/^[0-9a-f]{64}$/.test(tx.block_hash))) return null
   return txStates[tx.status]

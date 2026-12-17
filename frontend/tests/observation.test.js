@@ -25,6 +25,7 @@ test('only a matching lookup with block coordinates can display finality', () =>
   const copy = (patch, status = 200) => lookupCopy({ status, data: { ...data, ...patch } }, 'node1', data.tx_id)
   assert.equal(copy({})[0], 'Đã chốt')
   assert.equal(copy({}, 202), null)
+  assert.equal(copy({ status: ['committed'], height: null }), null)
   for (const patch of [{ tx_id: 'x' }, { observed_node_id: 'node3' }, { height: 0 }, { block_hash: null }]) {
     assert.equal(copy(patch), null)
   }
