@@ -1442,7 +1442,16 @@ class ConsensusEngine:
             json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":")),
         )
         if self._on_trace is not None:
-            self._on_trace(event)
+            try:
+                self._on_trace(event)
+            except Exception as exc:
+                logger.warning(
+                    "Consensus trace callback failed node=%s seq=%s kind=%s err=%s",
+                    self.node_id,
+                    event.seq,
+                    event.kind,
+                    exc,
+                )
 
     def _emit_state_transition(
         self,

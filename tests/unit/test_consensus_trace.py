@@ -126,13 +126,8 @@ def test_consensus_trace_records_retries_req_proposal_and_stalled_transitions(
     )
 
 
-def test_network_adapter_tracks_outbound_dispatch_counts(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.INFO, logger="src.consensus.network_adapter")
-    cluster_sim = SimulationCluster(seed=503)
-    cluster_cfg = ClusterConfig(
+def _make_test_cluster_config(cluster_sim: SimulationCluster, tmp_path: Path) -> ClusterConfig:
+    return ClusterConfig(
         chain_id=cluster_sim.context.chain_id,
         leader_id="node1",
         quorum=3,
@@ -150,6 +145,15 @@ def test_network_adapter_tracks_outbound_dispatch_counts(
         },
         runtime=RuntimeTimeouts(),
     )
+
+
+def test_network_adapter_tracks_outbound_dispatch_counts(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="src.consensus.network_adapter")
+    cluster_sim = SimulationCluster(seed=503)
+    cluster_cfg = _make_test_cluster_config(cluster_sim, tmp_path)
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/consensus/proposal":
@@ -208,3 +212,121 @@ def test_network_adapter_tracks_outbound_dispatch_counts(
     assert counts["retry_prepare"] == 3
     assert counts["req_proposal"] == 1
     assert any("consensus_dispatch" in rec.getMessage() for rec in caplog.records)
+
+
+def test_network_adapter_skips_dispatch_counts_when_closed_or_without_loop(
+    tmp_path: Path,
+) -> None:
+    from src.consensus.verification import build_certificate, make_signed_proposal, make_signed_vote
+
+    cluster_sim = SimulationCluster(seed=504)
+    cluster_cfg = _make_test_cluster_config(cluster_sim, tmp_path)
+    context = ConsensusChainContext.from_genesis_record(cluster_sim.genesis_record)
+    block = build_sample_block(
+        chain_id=cluster_sim.context.chain_id,
+        height=1,
+        prev_hash=cluster_sim.context.genesis_hash,
+    )
+    prop = make_signed_proposal(
+        context=cluster_sim.context,
+        block=block,
+        private_key_hex=cluster_sim.private_keys["node1"],
+    )
+    prepare_vote = make_signed_vote(
+        context=cluster_sim.context,
+        height=1,
+        phase="PREPARE",
+        block_hash=block["block_hash"],
+        sender_id="node2",
+        private_key_hex=cluster_sim.private_keys["node2"],
+    )
+    commit_votes = [
+        make_signed_vote(
+            context=cluster_sim.context,
+            height=1,
+            phase="COMMIT",
+            block_hash=block["block_hash"],
+            sender_id=nid,
+            private_key_hex=cluster_sim.private_keys[nid],
+        )
+        for nid in ("node1", "node2", "node3")
+    ]
+    finalized = {
+        "proposal": prop,
+        "certificate": build_certificate(
+            commit_votes,
+            cluster_sim.context,
+            height=1,
+            phase="COMMIT",
+            block_hash=block["block_hash"],
+        ),
+    }
+
+    def _ok_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"node_id": "node1", "height": 1, "outcome": "accepted"})
+
+    http = HttpPeerTransport("node2", cluster_cfg, transport=httpx.MockTransport(_ok_handler))
+    adapter_no_loop = AsyncConsensusTransportAdapter(
+        node_id="node2",
+        cluster_config=cluster_cfg,
+        context=context,
+        http_transport=http,
+    )
+    # No running or attached event loop: dispatches are skipped and counts stay at 0.
+    adapter_no_loop.broadcast_proposal(prop, is_retry=True)
+    adapter_no_loop.broadcast_vote(prepare_vote, is_retry=True)
+    adapter_no_loop.broadcast_finalized(finalized)
+    adapter_no_loop.request_proposal(1)
+    assert all(val == 0 for val in adapter_no_loop.get_dispatch_counts().values())
+
+    async def _run_closed() -> dict[str, int]:
+        try:
+            adapter = AsyncConsensusTransportAdapter(
+                node_id="node2",
+                cluster_config=cluster_cfg,
+                context=context,
+                http_transport=http,
+            )
+            await adapter.aclose()
+            adapter.broadcast_proposal(prop, is_retry=True)
+            adapter.broadcast_vote(prepare_vote, is_retry=True)
+            adapter.broadcast_finalized(finalized)
+            adapter.request_proposal(1)
+            return adapter.get_dispatch_counts()
+        finally:
+            await http.aclose()
+
+    closed_counts = asyncio.run(_run_closed())
+    assert all(val == 0 for val in closed_counts.values())
+
+
+def test_consensus_trace_callback_exception_does_not_interrupt_consensus(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="src.consensus.engine")
+    cluster = SimulationCluster(seed=505)
+
+    def _boom(_event: ConsensusTraceEvent) -> None:
+        raise RuntimeError("observer callback crashed")
+
+    cluster.engines["node1"].set_trace_callback(_boom)
+    cluster.start_all()
+
+    block = build_sample_block(
+        chain_id=cluster.context.chain_id,
+        height=1,
+        prev_hash=cluster.context.genesis_hash,
+        nonce=1,
+    )
+    cluster.engines["node1"].propose_block(block)
+    cluster.run_messages_only()
+
+    for eng in cluster.engines.values():
+        assert eng.committed_height == 1
+
+    counts = cluster.engines["node1"].get_message_counts()
+    assert counts["out_propose"] == 1
+    assert counts["out_prepare"] == 1
+    assert counts["out_commit"] == 1
+    assert counts["out_finalized"] == 1
+    assert any("Consensus trace callback failed" in rec.getMessage() for rec in caplog.records)

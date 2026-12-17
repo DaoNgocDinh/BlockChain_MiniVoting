@@ -124,11 +124,19 @@ class AsyncConsensusTransportAdapter:
                     exc,
                 )
 
+    def _dispatch_guard(self, action: str, *, is_retry: bool = False) -> Callable[[], bool]:
+        """Record outbound peer dispatch only when an async task is actually spawned."""
+
+        def _record() -> bool:
+            self._dispatch_counts[action] += len(self.peer_ids)
+            if is_retry:
+                self._dispatch_counts[f"retry_{action}"] += len(self.peer_ids)
+            return True
+
+        return _record
+
     def broadcast_proposal(self, proposal: Mapping[str, Any], *, is_retry: bool = False) -> None:
         model = Proposal.model_validate(dict(proposal))
-        self._dispatch_counts["propose"] += len(self.peer_ids)
-        if is_retry:
-            self._dispatch_counts["retry_propose"] += len(self.peer_ids)
 
         async def _send() -> None:
             results = await asyncio.gather(
@@ -140,14 +148,11 @@ class AsyncConsensusTransportAdapter:
             )
             self._log_peer_results("propose", model.height, results, is_retry=is_retry)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard("propose", is_retry=is_retry))
 
     def broadcast_vote(self, vote: Mapping[str, Any], *, is_retry: bool = False) -> None:
         model = Vote.model_validate(dict(vote))
         action = model.phase.lower()
-        self._dispatch_counts[action] += len(self.peer_ids)
-        if is_retry:
-            self._dispatch_counts[f"retry_{action}"] += len(self.peer_ids)
 
         async def _send() -> None:
             results = await asyncio.gather(
@@ -159,11 +164,10 @@ class AsyncConsensusTransportAdapter:
             )
             self._log_peer_results(action, model.height, results, is_retry=is_retry)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard(action, is_retry=is_retry))
 
     def broadcast_finalized(self, finalized: Mapping[str, Any]) -> None:
         model = FinalizedBlock.model_validate(dict(finalized))
-        self._dispatch_counts["finalized"] += len(self.peer_ids)
 
         async def _send() -> None:
             results = await asyncio.gather(
@@ -172,7 +176,7 @@ class AsyncConsensusTransportAdapter:
             )
             self._log_peer_results("finalized", model.proposal.height, results, is_retry=False)
 
-        self._schedule_coro(_send)
+        self._schedule_coro(_send, guard=self._dispatch_guard("finalized"))
 
     def request_proposal(self, height: int) -> None:
         leader_id: NodeId = self.context.leader_id  # type: ignore[assignment]
