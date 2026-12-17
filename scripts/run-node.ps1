@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet('node1', 'node2', 'node3', 'node4')]
     [string]$NodeId = 'node1',
-    [switch]$ScaffoldOnly
+    [switch]$ScaffoldOnly,
+    [string]$FaultConfigPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,10 +36,24 @@ if (-not $ScaffoldOnly) {
     }
 }
 
+$resolvedFaultConfig = ''
+if (-not [string]::IsNullOrWhiteSpace($FaultConfigPath)) {
+    $candidateFault = if ([System.IO.Path]::IsPathRooted($FaultConfigPath)) {
+        $FaultConfigPath
+    } else {
+        Join-Path $projectRoot $FaultConfigPath
+    }
+    $resolvedFaultConfig = [System.IO.Path]::GetFullPath($candidateFault)
+    if (-not (Test-Path -LiteralPath $resolvedFaultConfig)) {
+        throw "Không tìm thấy file cấu hình fault injection tại $resolvedFaultConfig."
+    }
+}
+
 $prevNodeId = $env:NODE_ID
 $prevLiveMode = $env:MINIVOTING_LIVE_MODE
 $prevConfigPath = $env:MINIVOTING_CONFIG_PATH
 $prevGenesisPath = $env:MINIVOTING_GENESIS_PATH
+$prevFaultConfig = $env:MINIVOTING_FAULT_CONFIG
 
 Push-Location $projectRoot
 try {
@@ -46,13 +61,19 @@ try {
     $env:MINIVOTING_LIVE_MODE = if ($ScaffoldOnly) { '0' } else { '1' }
     $env:MINIVOTING_CONFIG_PATH = $configPath
     $env:MINIVOTING_GENESIS_PATH = $genesisPath
+    if (-not [string]::IsNullOrWhiteSpace($resolvedFaultConfig)) {
+        $env:MINIVOTING_FAULT_CONFIG = $resolvedFaultConfig
+    } else {
+        Remove-Item Env:MINIVOTING_FAULT_CONFIG -ErrorAction SilentlyContinue
+    }
 
     & $pythonPath -m uvicorn src.api.app:app --app-dir "$projectRoot" --host $nodeConfig.host --port $nodeConfig.port
     if ($LASTEXITCODE -ne 0) { throw ('Node exited with code ' + $LASTEXITCODE) }
 } finally {
-    $env:NODE_ID = $prevNodeId
-    $env:MINIVOTING_LIVE_MODE = $prevLiveMode
-    $env:MINIVOTING_CONFIG_PATH = $prevConfigPath
-    $env:MINIVOTING_GENESIS_PATH = $prevGenesisPath
+    if ($null -eq $prevNodeId) { Remove-Item Env:NODE_ID -ErrorAction SilentlyContinue } else { $env:NODE_ID = $prevNodeId }
+    if ($null -eq $prevLiveMode) { Remove-Item Env:MINIVOTING_LIVE_MODE -ErrorAction SilentlyContinue } else { $env:MINIVOTING_LIVE_MODE = $prevLiveMode }
+    if ($null -eq $prevConfigPath) { Remove-Item Env:MINIVOTING_CONFIG_PATH -ErrorAction SilentlyContinue } else { $env:MINIVOTING_CONFIG_PATH = $prevConfigPath }
+    if ($null -eq $prevGenesisPath) { Remove-Item Env:MINIVOTING_GENESIS_PATH -ErrorAction SilentlyContinue } else { $env:MINIVOTING_GENESIS_PATH = $prevGenesisPath }
+    if ($null -eq $prevFaultConfig) { Remove-Item Env:MINIVOTING_FAULT_CONFIG -ErrorAction SilentlyContinue } else { $env:MINIVOTING_FAULT_CONFIG = $prevFaultConfig }
     Pop-Location
 }

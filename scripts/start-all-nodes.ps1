@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$InitGenesis,
-    [switch]$ScaffoldOnly
+    [switch]$ScaffoldOnly,
+    [string]$FaultConfigPath = ''
 )
 
 # Script khởi động 4 validator nodes của MiniVoting
@@ -49,9 +50,26 @@ if (-not $ScaffoldOnly) {
     }
 }
 
+$resolvedFaultConfig = ''
+if (-not [string]::IsNullOrWhiteSpace($FaultConfigPath)) {
+    $candidateFault = if ([System.IO.Path]::IsPathRooted($FaultConfigPath)) {
+        $FaultConfigPath
+    } else {
+        Join-Path $projectRoot $FaultConfigPath
+    }
+    $resolvedFaultConfig = [System.IO.Path]::GetFullPath($candidateFault)
+    if (-not (Test-Path -LiteralPath $resolvedFaultConfig)) {
+        throw "Không tìm thấy file cấu hình fault injection tại $resolvedFaultConfig."
+    }
+}
+
 $runDir = Join-Path $projectRoot '.run'
 if (-not (Test-Path -LiteralPath $runDir)) {
     New-Item -ItemType Directory -Path $runDir | Out-Null
+}
+$logsDir = Join-Path $runDir 'logs'
+if (-not (Test-Path -LiteralPath $logsDir)) {
+    New-Item -ItemType Directory -Path $logsDir | Out-Null
 }
 
 $pidsFile = Join-Path $runDir 'nodes.json'
@@ -87,46 +105,95 @@ if (Test-Path -LiteralPath $pidsFile) {
     }
 }
 
+# Kiểm tra trước các cổng cấu hình còn trống để tránh khởi động dở dang hoặc đụng tiến trình ngoài repo
+foreach ($node in $configuration.nodes) {
+    $listener = $null
+    try {
+        $ipAddr = $null
+        if (-not [System.Net.IPAddress]::TryParse([string]$node.host, [ref]$ipAddr)) {
+            $ipAddr = [System.Net.IPAddress]::Loopback
+        }
+        $listener = New-Object System.Net.Sockets.TcpListener($ipAddr, [int]$node.port)
+        $listener.Start()
+    } catch {
+        throw "Cổng $($node.host):$($node.port) dành cho $($node.id) đang bị chiếm dụng. Hãy kiểm tra và giải phóng cổng trước khi khởi động (script không tự kill tiến trình ngoài repo)."
+    } finally {
+        if ($null -ne $listener) {
+            $listener.Stop()
+        }
+    }
+}
+
 $modeLabel = if ($ScaffoldOnly) { "scaffold (W1)" } else { "đồng thuận sống (W3)" }
 Write-Host "Khởi động 4 node MiniVoting ở chế độ $modeLabel..." -ForegroundColor Cyan
+if (-not [string]::IsNullOrWhiteSpace($resolvedFaultConfig)) {
+    Write-Host "  [OPT-IN FAULT] MINIVOTING_FAULT_CONFIG=$resolvedFaultConfig" -ForegroundColor Yellow
+}
 
 $startedNodes = @()
+$prevEnv = @{
+    NODE_ID                 = $env:NODE_ID
+    MINIVOTING_LIVE_MODE    = $env:MINIVOTING_LIVE_MODE
+    MINIVOTING_CONFIG_PATH  = $env:MINIVOTING_CONFIG_PATH
+    MINIVOTING_GENESIS_PATH = $env:MINIVOTING_GENESIS_PATH
+    MINIVOTING_FAULT_CONFIG = $env:MINIVOTING_FAULT_CONFIG
+}
 
-foreach ($node in $configuration.nodes) {
-    # Đảm bảo thư mục dữ liệu của từng node tồn tại độc lập
-    $nodeDataDir = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $node.data_dir))
-    if (-not (Test-Path -LiteralPath $nodeDataDir)) {
-        New-Item -ItemType Directory -Path $nodeDataDir -Force | Out-Null
+try {
+    foreach ($node in $configuration.nodes) {
+        # Đảm bảo thư mục dữ liệu của từng node tồn tại độc lập (không bao giờ xóa DB/keys hiện có)
+        $nodeDataDir = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $node.data_dir))
+        if (-not (Test-Path -LiteralPath $nodeDataDir)) {
+            New-Item -ItemType Directory -Path $nodeDataDir -Force | Out-Null
+        }
+
+        $arguments = Get-MiniVotingNodeArguments -Workspace $projectRoot -HostAddress $node.host -Port ([int]$node.port)
+        $stdoutLog = Join-Path $logsDir "$($node.id).stdout.log"
+        $stderrLog = Join-Path $logsDir "$($node.id).stderr.log"
+
+        $env:NODE_ID = $node.id
+        $env:MINIVOTING_LIVE_MODE = if ($ScaffoldOnly) { "0" } else { "1" }
+        $env:MINIVOTING_CONFIG_PATH = $configPath
+        $env:MINIVOTING_GENESIS_PATH = $genesisPath
+        if (-not [string]::IsNullOrWhiteSpace($resolvedFaultConfig)) {
+            $env:MINIVOTING_FAULT_CONFIG = $resolvedFaultConfig
+        } else {
+            Remove-Item Env:MINIVOTING_FAULT_CONFIG -ErrorAction SilentlyContinue
+        }
+
+        $process = Start-Process `
+            -FilePath $pythonPath `
+            -ArgumentList $arguments `
+            -WorkingDirectory $projectRoot `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $stdoutLog `
+            -RedirectStandardError $stderrLog `
+            -PassThru
+        $startTimeUtc = $process.StartTime.ToUniversalTime().ToString("o")
+
+        $startedNodes += [PSCustomObject]@{
+            id             = $node.id
+            pid            = $process.Id
+            start_time_utc = $startTimeUtc
+            interpreter    = $pythonPath
+            workspace      = $projectRoot
+            host           = $node.host
+            port           = [int]$node.port
+            data_dir       = $nodeDataDir
+            stdout_log     = $stdoutLog
+            stderr_log     = $stderrLog
+        }
+
+        Write-Host "  -> Đã khởi tạo $($node.id) tại http://$($node.host):$($node.port) (PID: $($process.Id), log: .run/logs/$($node.id).*.log)"
     }
-
-    $arguments = Get-MiniVotingNodeArguments -Workspace $projectRoot -HostAddress $node.host -Port ([int]$node.port)
-
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $pythonPath
-    $psi.Arguments = $arguments
-    $psi.WorkingDirectory = $projectRoot
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.EnvironmentVariables["NODE_ID"] = $node.id
-    $psi.EnvironmentVariables["MINIVOTING_LIVE_MODE"] = if ($ScaffoldOnly) { "0" } else { "1" }
-    $psi.EnvironmentVariables["MINIVOTING_CONFIG_PATH"] = $configPath
-    $psi.EnvironmentVariables["MINIVOTING_GENESIS_PATH"] = $genesisPath
-
-    $process = [System.Diagnostics.Process]::Start($psi)
-    $startTimeUtc = $process.StartTime.ToUniversalTime().ToString("o")
-
-    $startedNodes += [PSCustomObject]@{
-        id             = $node.id
-        pid            = $process.Id
-        start_time_utc = $startTimeUtc
-        interpreter    = $pythonPath
-        workspace      = $projectRoot
-        host           = $node.host
-        port           = [int]$node.port
-        data_dir       = $nodeDataDir
+} finally {
+    foreach ($k in $prevEnv.Keys) {
+        if ($null -eq $prevEnv[$k]) {
+            Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:$k" -Value $prevEnv[$k]
+        }
     }
-
-    Write-Host "  -> Đã khởi tạo $($node.id) tại http://$($node.host):$($node.port) (PID: $($process.Id))"
 }
 
 # Lưu đầy đủ dấu vết nhận dạng tiến trình vào .run/nodes.json
